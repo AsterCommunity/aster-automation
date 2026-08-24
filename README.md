@@ -1,4 +1,6 @@
 # AsterCommunity Automation
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FAsterCommunity%2Faster-automation.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2FAsterCommunity%2Faster-automation?ref=badge_shield)
+
 
 Deterministic GitHub pull-request and CI lifecycle automation shared by AsterCommunity repositories.
 
@@ -64,3 +66,6 @@ Workflow callers must pin a full commit SHA. Release tags provide discovery and 
 ## License
 
 MIT
+
+
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FAsterCommunity%2Faster-automation.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2FAsterCommunity%2Faster-automation?ref=badge_large)
