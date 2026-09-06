@@ -102,6 +102,20 @@ function recoveryPattern(config) {
   return new RegExp(`\\| Recovery streak \\| \\d+ \\/ ${config.incidents.recoverySuccesses} \\|`);
 }
 
+function newestIssue(first, second) {
+  const firstUpdated = Date.parse(first.updated_at || first.created_at || 0);
+  const secondUpdated = Date.parse(second.updated_at || second.created_at || 0);
+  if (firstUpdated !== secondUpdated) return firstUpdated > secondUpdated ? first : second;
+  return first.number > second.number ? first : second;
+}
+
+function reusableIncident(issues, marker) {
+  const matching = issues.filter((issue) => !issue.pull_request && issue.body?.includes(marker));
+  const open = matching.filter((issue) => issue.state === "open");
+  const candidates = open.length > 0 ? open : matching;
+  return candidates.length > 0 ? candidates.reduce(newestIssue) : null;
+}
+
 async function updateIncidentOnFailure(client, run, jobs, config) {
   const failedJobs = jobs.filter((job) => ["failure", "timed_out", "action_required"].includes(job.conclusion));
   if (failedJobs.length === 0) failedJobs.push({
@@ -113,9 +127,10 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
   });
   const fingerprint = incidentFingerprint({ workflowName: run.name, branch: run.head_branch, failedJobs });
   const marker = incidentMarker(fingerprint, config);
-  const issues = await client.listOpenIssues([config.incidents.failureLabel]);
-  const relatedIssues = issues.filter((issue) => !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
-  const existing = issues.find((issue) => issue.body?.includes(marker));
+  const issues = await client.listIssues("all", [config.incidents.failureLabel]);
+  const relatedIssues = issues.filter((issue) => issue.state === "open" && !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
+  const existing = reusableIncident(issues, marker);
+  if (existing?.body?.includes(`[open run](${run.html_url})`)) return;
   const state = existing ? parseIncidentState(existing.body) : { occurrences: 0, recoveryStreak: 0 };
   const body = renderIncidentBody({
     fingerprint,
@@ -136,7 +151,13 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
     const resetBody = issue.body.replace(recoveryPattern(config), `| Recovery streak | 0 / ${config.incidents.recoverySuccesses} |`);
     if (resetBody !== issue.body) await client.updateIssue(issue.number, { body: resetBody });
   }
-  if (existing) await client.updateIssue(existing.number, { body, labels });
+  if (existing) {
+    await client.updateIssue(existing.number, {
+      body,
+      labels,
+      ...(existing.state === "closed" ? { state: "open", state_reason: "reopened" } : {}),
+    });
+  }
   else await client.createIssue({ title: `[CI] ${run.name} failed on ${run.head_branch}`, body, labels });
 }
 

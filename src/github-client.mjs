@@ -124,12 +124,12 @@ export class GitHubClient {
   }
 
   listOpenIssues(labels = []) {
-    const query = labels.length > 0 ? `&labels=${encodeURIComponent(labels.join(","))}` : "";
-    return this.paginate(this.repoPath(`/issues?state=open${query}`));
+    return this.listIssues("open", labels);
   }
 
-  listIssues(state = "open") {
-    return this.paginate(this.repoPath(`/issues?state=${encodeURIComponent(state)}`));
+  listIssues(state = "open", labels = []) {
+    const query = labels.length > 0 ? `&labels=${encodeURIComponent(labels.join(","))}` : "";
+    return this.paginate(this.repoPath(`/issues?state=${encodeURIComponent(state)}${query}`));
   }
 
   listMilestones(state = "open") {

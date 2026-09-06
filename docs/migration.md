@@ -72,5 +72,5 @@ Call modes `validate-config` and `validate-repository` after checkout. Both mode
 - A readiness check explains external-check, review, draft, conflict, and thread blockers for the current head.
 - A scheduled sweep repairs a missed event without requiring a new pull request push.
 - Closing a pending pull request completes its gate as cancelled.
-- A default-branch failure creates or updates one fingerprinted incident and closes only after the configured success streak.
+- A default-branch failure creates or updates one fingerprinted incident, reopens that same issue when the failure recurs after recovery, and closes only after the configured success streak.
 - API write actors are the organization App bot after identity cutover.

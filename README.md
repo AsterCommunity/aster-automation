@@ -11,7 +11,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - One aggregate Check Run for path-filtered workflows.
 - One separate `PR Readiness` Check Run for external checks, mergeability, draft state, current-head human review, and unresolved threads.
 - One update-in-place diagnostic comment per pull request HEAD.
-- Fingerprinted default-branch and scheduled CI incident Issues with consecutive-success recovery.
+- Fingerprinted default-branch and scheduled CI incident Issues that accumulate recurrences, reopen after later regressions, and close after consecutive-success recovery.
 - Scheduled open-PR reconciliation that repairs missed events, fork routing gaps, stale labels, readiness reports, and tracking-issue lifecycle.
 - Deterministic milestone release-readiness dashboards and repository workflow/pin contract validation.
 - Superseded-head cleanup and closed pull request recovery that terminate abandoned pending gates across the full PR history.

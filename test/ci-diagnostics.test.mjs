@@ -336,6 +336,7 @@ test("manual dispatch rejects a malformed workflow run id", async () => {
 
 test("default branch failure creates one fingerprinted incident", async () => {
   const issues = [];
+  const issueQueries = [];
   const client = requiredMethods({
     listWorkflowRunJobs: async () => [{
       name: "Tests",
@@ -344,7 +345,10 @@ test("default branch failure creates one fingerprinted incident", async () => {
       html_url: "https://example.test/job",
       steps: [{ name: "Run tests", conclusion: "failure" }],
     }],
-    listOpenIssues: async () => [],
+    listIssues: async (state, labels) => {
+      issueQueries.push({ state, labels });
+      return [];
+    },
     createIssue: async (body) => issues.push(body),
     updateIssue: async () => assert.fail("no incident exists yet"),
   });
@@ -353,6 +357,7 @@ test("default branch failure creates one fingerprinted incident", async () => {
     event: eventFor({ event: "push", head_branch: "master", pull_requests: [] }),
   });
   assert.equal(issues.length, 1);
+  assert.deepEqual(issueQueries, [{ state: "all", labels: ["CI: Failure"] }]);
   assert.deepEqual(issues[0].labels, ["CI: Failure"]);
   assert.match(issues[0].body, /asterdrive-ci-incident:/);
 });
@@ -361,7 +366,7 @@ test("workflow-level failure without failed jobs still creates an incident", asy
   const issues = [];
   const client = requiredMethods({
     listWorkflowRunJobs: async () => [],
-    listOpenIssues: async () => [],
+    listIssues: async () => [],
     createIssue: async (body) => issues.push(body),
   });
   await runCiDiagnostics({
@@ -370,6 +375,124 @@ test("workflow-level failure without failed jobs still creates an incident", asy
   });
   assert.equal(issues.length, 1);
   assert.match(issues[0].body, /Workflow-level failure/);
+});
+
+test("recurring incident reopens the latest closed issue and accumulates occurrences", async () => {
+  const fingerprint = incidentFingerprint({
+    workflowName: "Rust CI",
+    branch: "master",
+    failedJobs: [{ name: "Tests" }],
+  });
+  const closedIssue = {
+    number: 77,
+    state: "closed",
+    updated_at: "2026-08-12T00:00:00Z",
+    body: renderIncidentBody({
+      fingerprint,
+      workflowName: "Rust CI",
+      branch: "master",
+      runUrl: "https://example.test/runs/old",
+      sha: "old",
+      failedJobs: [{ name: "Tests", steps: [] }],
+      occurrences: 2,
+    }),
+  };
+  const updates = [];
+  const client = requiredMethods({
+    listWorkflowRunJobs: async () => [{
+      name: "Tests",
+      status: "completed",
+      conclusion: "failure",
+      html_url: "https://example.test/jobs/100",
+      steps: [{ name: "Run tests", conclusion: "failure" }],
+    }],
+    listIssues: async () => [closedIssue],
+    createIssue: async () => assert.fail("a closed incident should be reused"),
+    updateIssue: async (number, body) => updates.push({ number, body }),
+  });
+
+  await runCiDiagnostics({
+    client,
+    event: eventFor({ event: "push", head_branch: "master", pull_requests: [] }),
+  });
+
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].number, 77);
+  assert.equal(updates[0].body.state, "open");
+  assert.equal(updates[0].body.state_reason, "reopened");
+  assert.match(updates[0].body.body, /Occurrences \| 3/);
+  assert.match(updates[0].body.body, /Commit \| `abc123`/);
+});
+
+test("recurring incident prefers an open issue over a newer closed duplicate", async () => {
+  const fingerprint = incidentFingerprint({
+    workflowName: "Rust CI",
+    branch: "master",
+    failedJobs: [{ name: "Tests" }],
+  });
+  const incident = (number, state, updatedAt, occurrences) => ({
+    number,
+    state,
+    updated_at: updatedAt,
+    body: renderIncidentBody({
+      fingerprint,
+      workflowName: "Rust CI",
+      branch: "master",
+      runUrl: `https://example.test/runs/${number}`,
+      sha: `old-${number}`,
+      failedJobs: [{ name: "Tests", steps: [] }],
+      occurrences,
+    }),
+  });
+  const updates = [];
+  const client = requiredMethods({
+    listWorkflowRunJobs: async () => [{ name: "Tests", conclusion: "failure", steps: [] }],
+    listIssues: async () => [
+      incident(77, "open", "2026-08-12T00:00:00Z", 4),
+      incident(88, "closed", "2026-08-13T00:00:00Z", 1),
+    ],
+    updateIssue: async (number, body) => updates.push({ number, body }),
+  });
+
+  await runCiDiagnostics({
+    client,
+    event: eventFor({ event: "push", head_branch: "master", pull_requests: [] }),
+  });
+
+  assert.equal(updates.at(-1).number, 77);
+  assert.match(updates.at(-1).body.body, /Occurrences \| 5/);
+  assert.equal(updates.at(-1).body.state, undefined);
+});
+
+test("redelivered failure run does not increment the incident twice", async () => {
+  const fingerprint = incidentFingerprint({
+    workflowName: "Rust CI",
+    branch: "master",
+    failedJobs: [{ name: "Tests" }],
+  });
+  const client = requiredMethods({
+    listWorkflowRunJobs: async () => [{ name: "Tests", conclusion: "failure", steps: [] }],
+    listIssues: async () => [{
+      number: 77,
+      state: "open",
+      body: renderIncidentBody({
+        fingerprint,
+        workflowName: "Rust CI",
+        branch: "master",
+        runUrl: "https://example.test/runs/100",
+        sha: "abc123",
+        failedJobs: [{ name: "Tests", steps: [] }],
+        occurrences: 3,
+      }),
+    }],
+    createIssue: async () => assert.fail("a redelivery must not create an issue"),
+    updateIssue: async () => assert.fail("a redelivery must not mutate the issue"),
+  });
+
+  await runCiDiagnostics({
+    client,
+    event: eventFor({ event: "push", head_branch: "master", pull_requests: [] }),
+  });
 });
 
 test("incident closes only after two consecutive successes", async () => {
