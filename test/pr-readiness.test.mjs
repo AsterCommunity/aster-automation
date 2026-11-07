@@ -22,7 +22,7 @@ function client(overrides = {}) {
       mergeable: "MERGEABLE",
       reviewDecision: null,
       reviews: { nodes: [{ state: "CHANGES_REQUESTED", submittedAt: "2026-01-01T00:00:00Z", author: { login: "reviewer" }, commit: { oid: "abc123" } }] },
-      reviewThreads: { nodes: [] },
+      reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     } } } }),
     listCheckRuns: async () => [
       { id: 1, name: "PR Gate", status: "completed", conclusion: "success" },
@@ -45,7 +45,7 @@ test("readiness reports external checks and unresolved review threads without mu
       mergeable: "MERGEABLE",
       reviewDecision: "CHANGES_REQUESTED",
       reviews: { nodes: [{ state: "CHANGES_REQUESTED", submittedAt: "2026-01-01T00:00:00Z", author: { login: "reviewer" }, commit: { oid: "abc123" } }] },
-      reviewThreads: { nodes: [{ isResolved: false, isOutdated: false }] },
+      reviewThreads: { nodes: [{ isResolved: false, isOutdated: false }], pageInfo: { hasNextPage: false, endCursor: null } },
     } } } }),
     }), pull(), config);
   assert.deepEqual(facts.blockers, [
@@ -66,7 +66,7 @@ test("a later comment does not erase an active human change request", async () =
         { state: "CHANGES_REQUESTED", submittedAt: "2026-01-01T00:00:00Z", author: { login: "reviewer" }, commit: { oid: "old" } },
         { state: "COMMENTED", submittedAt: "2026-01-02T00:00:00Z", author: { login: "reviewer" }, commit: { oid: "abc123" } },
       ] },
-      reviewThreads: { nodes: [] },
+      reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     } } } }),
   }), pull(), config);
   assert.ok(facts.blockers.includes("Human review has requested changes"));
@@ -83,4 +83,60 @@ test("readiness updates one check and one current-head report", async () => {
   assert.equal(created[0].conclusion, "failure");
   assert.match(created[0].output.summary, /codecov\/patch/);
   assert.match(comments[0], /PR readiness for `abc123`/);
+});
+
+test("readiness includes unresolved threads after the first hundred", async () => {
+  let calls = 0;
+  const api = client();
+  const first = await api.graphql();
+  first.data.repository.pullRequest.reviewDecision = null;
+  first.data.repository.pullRequest.reviewThreads = {
+    nodes: Array.from({ length: 100 }, () => ({ isResolved: true, isOutdated: false })),
+    pageInfo: { hasNextPage: true, endCursor: "page-1" },
+  };
+  const facts = await collectReadiness(client({
+    graphql: async (query, variables) => {
+      calls++;
+      if (calls === 1) return first;
+      assert.match(query, /after: \$cursor/);
+      assert.equal(variables.cursor, "page-1");
+      return { data: { repository: { pullRequest: { reviewThreads: {
+        nodes: [{ isResolved: false, isOutdated: false }],
+        pageInfo: { hasNextPage: false, endCursor: "page-2" },
+      } } } } };
+    },
+  }), pull(), config);
+  assert.equal(calls, 2);
+  assert.equal(facts.currentThreads, 1);
+  assert.ok(facts.blockers.includes("1 current review thread(s) unresolved"));
+});
+
+test("pagination failure or invalid cursors cannot preserve a successful readiness check", async () => {
+  for (const failure of ["request", "repeated", "missing"]) {
+    const first = await client().graphql();
+    first.data.repository.pullRequest.reviews.nodes = [];
+    first.data.repository.pullRequest.reviewThreads.pageInfo = { hasNextPage: true, endCursor: "same" };
+    let calls = 0;
+    const created = [];
+    const result = await updateReadiness(client({
+      graphql: async () => {
+        if (++calls === 1) return first;
+        if (failure === "request") throw new Error("network failure");
+        if (failure === "missing") return { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } };
+        return first;
+      },
+      listCheckRuns: async () => [
+        { id: 1, name: "PR Gate", status: "completed", conclusion: "success" },
+        { id: 2, name: "codecov/patch", status: "completed", conclusion: "success" },
+        { id: 3, name: config.readiness.name, status: "completed", conclusion: "success" },
+      ],
+      createCheckRun: async (body) => created.push(body),
+    }), pull(), config);
+    assert.equal(result.status, "in_progress");
+    assert.equal(result.conclusion, null);
+    assert.equal(created.length, 1);
+    assert.equal(created[0].status, "in_progress");
+    assert.ok(!("conclusion" in created[0]));
+    assert.ok(calls <= 2);
+  }
 });

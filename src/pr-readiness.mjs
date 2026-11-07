@@ -8,7 +8,7 @@ function readinessQuery() {
         mergeable
         reviewDecision
         reviews(last: 100) { nodes { state submittedAt commit { oid } author { login } } }
-        reviewThreads(first: 100) { nodes { isResolved isOutdated } }
+        reviewThreads(first: 100) { nodes { isResolved isOutdated } pageInfo { hasNextPage endCursor } }
       }
     }
   }`;
@@ -54,7 +54,30 @@ export async function collectReadiness(client, pull, config) {
     if (!check || check.status !== "completed") waiting.push(`${name}: waiting`);
     else if (check.conclusion !== "success") blockers.push(`${name}: ${check.conclusion || "failed"}`);
   }
-  const currentThreads = (facts.reviewThreads.nodes || []).filter((thread) => !thread.isResolved && !thread.isOutdated).length;
+  let currentThreads = 0;
+  let connection = facts.reviewThreads;
+  const cursors = new Set();
+  try {
+    for (;;) {
+      if (!Array.isArray(connection?.nodes) || typeof connection.pageInfo?.hasNextPage !== "boolean") {
+        throw new Error("Incomplete review-thread connection");
+      }
+      currentThreads += connection.nodes.filter((thread) => !thread.isResolved && !thread.isOutdated).length;
+      if (!connection.pageInfo.hasNextPage) break;
+      const cursor = connection.pageInfo.endCursor;
+      if (!cursor || cursors.has(cursor) || cursors.size >= 1000) throw new Error("Invalid review-thread cursor");
+      cursors.add(cursor);
+      const page = await client.graphql(`query($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
+        repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+          reviewThreads(first: 100, after: $cursor) { nodes { isResolved isOutdated } pageInfo { hasNextPage endCursor } }
+        } }
+      }`, { owner: client.owner, repo: client.repo, number: pull.number, cursor });
+      connection = page.data?.repository?.pullRequest?.reviewThreads;
+    }
+  } catch {
+    // An incomplete scan must replace an earlier successful check with waiting.
+    waiting.push("Review threads: scan incomplete");
+  }
   if (config.readiness.requireResolvedThreads && currentThreads > 0) blockers.push(`${currentThreads} current review thread(s) unresolved`);
   const allHumanReviews = (facts.reviews.nodes || []).filter(humanReview);
   const reviews = latestReviewsByAuthor(allHumanReviews);

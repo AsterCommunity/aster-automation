@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Paginate all review threads before publishing readiness. Missing pages, failed requests and non-advancing cursors withhold success; each page is counted and discarded.
+
 - Reuse and reopen closed CI incident issues when the same failure fingerprint recurs instead of creating duplicate issues, while ignoring duplicate workflow-run deliveries.
 - Recover missed fork pull-request workflow events through scheduled reconciliation and publish explicit routing outcomes.
 - Recover fork pull requests by workflow head owner and branch when GitHub omits both workflow and commit PR associations.

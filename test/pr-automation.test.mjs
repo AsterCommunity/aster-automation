@@ -26,7 +26,7 @@ function baseClient(overrides = {}) {
             mergeable: "MERGEABLE",
             reviewDecision: null,
             reviews: { nodes: [] },
-            reviewThreads: { nodes: [] },
+            reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
           } : { closingIssuesReferences: { nodes: [] } },
         },
       },
