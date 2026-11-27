@@ -32,6 +32,27 @@ export function matchesAnyPath(path, patterns) {
   return patterns.some((pattern) => globToRegex(pattern).test(path));
 }
 
+// Path patterns that match none of the given tracked files, with the label
+// rules and workflows that reference them. Patterns are deduplicated across
+// sections and reported in first-seen order.
+export function deadPathPatterns(config, files) {
+  const entries = [
+    ...config.labels.rules.map((rule) => ({ kind: "label", owner: rule.label, paths: rule.paths })),
+    ...config.workflows.map((workflow) => ({ kind: "workflow", owner: workflow.name, paths: workflow.paths })),
+  ];
+  const dead = new Map();
+  for (const entry of entries) {
+    for (const pattern of entry.paths) {
+      if (files.some((file) => globToRegex(pattern).test(file))) continue;
+      const owner = `${entry.kind}: ${entry.owner}`;
+      const record = dead.get(pattern) ?? { pattern, owners: [] };
+      if (!record.owners.includes(owner)) record.owners.push(owner);
+      dead.set(pattern, record);
+    }
+  }
+  return [...dead.values()];
+}
+
 export function labelsForFiles(files, config) {
   return config.labels.rules
     .filter((rule) => files.some((file) => matchesAnyPath(file, rule.paths)))

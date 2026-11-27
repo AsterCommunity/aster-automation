@@ -1,25 +1,80 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { validateRepositoryContract } from "../src/repository-contract.mjs";
 import { config } from "./fixture-config.mjs";
 
-test("repository contract validates workflow names, diagnostics subscriptions, and shared pin", async () => {
+function workflowSource(name, pin) {
+  return `name: ${name}\nuses: AsterCommunity/aster-automation@${pin}\n`;
+}
+
+function diagnosticsSource(names, pin) {
+  return `name: CI Diagnostics\non:\n  workflow_run:\n    workflows:\n${names.map((name) => `      - ${name}`).join("\n")}\n      types: [completed]\nuses: AsterCommunity/aster-automation@${pin}\n`;
+}
+
+// Builds a minimal tracked git workspace whose workflow files satisfy the
+// contract checks, plus the given repository files for the path audit.
+async function contractWorkspace({ rules, workflows, files }) {
   const workspace = await mkdtemp(join(tmpdir(), "aster-automation-contract-"));
+  const pin = "c".repeat(40);
+  const root = join(workspace, ".github", "workflows");
+  mkdirSync(root, { recursive: true });
+  for (const workflow of workflows) {
+    writeFileSync(join(root, `${workflow.name.replaceAll(" ", "-")}.yml`), workflowSource(workflow.name, pin));
+  }
+  writeFileSync(join(root, "ci-diagnostics.yml"), diagnosticsSource(workflows.map((workflow) => workflow.name), pin));
+  for (const file of files) {
+    mkdirSync(dirname(join(workspace, file)), { recursive: true });
+    writeFileSync(join(workspace, file), "x\n");
+  }
+  execFileSync("git", ["init", "-q"], { cwd: workspace });
+  execFileSync("git", ["add", "-A"], { cwd: workspace });
+  const minimal = { ...config, labels: { ...config.labels, rules }, workflows };
+  return { workspace, config: minimal };
+}
+
+test("repository contract validates workflow names, diagnostics subscriptions, and shared pin", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**", "README.md"] }],
+    workflows: [
+      { name: "W", paths: ["src/live.rs"] },
+      { name: "V", paths: ["README.md"] },
+    ],
+    files: ["README.md", "src/live.rs"],
+  });
   try {
-    await mkdir(join(workspace, ".github", "workflows"), { recursive: true });
-    const pin = "a".repeat(40);
-    for (const workflow of config.workflows) {
-      await writeFile(join(workspace, ".github", "workflows", `${workflow.name.replaceAll(" ", "-")}.yml`), `name: ${workflow.name}\nuses: AsterCommunity/aster-automation@${pin}\n`);
-    }
-    await writeFile(join(workspace, ".github", "workflows", "ci-diagnostics.yml"), `name: CI Diagnostics\non:\n  workflow_run:\n    workflows:\n${config.workflows.map((workflow) => `      - ${workflow.name}`).join("\n")}\n      types: [completed]\nuses: AsterCommunity/aster-automation@${pin}\n`);
-    const result = await validateRepositoryContract({ workspace, config: { ...config, workflows: config.workflows } });
+    const result = await validateRepositoryContract({ workspace, config: minimal });
     assert.equal(result.outcome, "validated_repository_contract");
-    assert.equal(result.automationPin, pin);
     assert.equal(result.mutableActionPins.length, 0);
+    assert.equal(result.deadPathPatterns, 0);
+    assert.match(result.automationPin, /^[0-9a-f]{40}$/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("repository contract reports path patterns that match no tracked file", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**", "gone/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs", "phantom.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    await assert.rejects(
+      validateRepositoryContract({ workspace, config: minimal }),
+      (error) => {
+        assert.match(error.message, /automation paths match no tracked files/);
+        assert.match(error.message, /gone\/\*\* \(label: Live\)/);
+        assert.match(error.message, /phantom\.rs \(workflow: W\)/);
+        assert.doesNotMatch(error.message, /src\/\*\*/);
+        return true;
+      },
+    );
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

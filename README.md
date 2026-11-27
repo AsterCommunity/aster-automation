@@ -45,7 +45,7 @@ Supported modes:
 - `reconcile-repository`
 - `milestone-dashboard`
 - `validate-config`
-- `validate-repository`
+- `validate-repository` — additionally rejects path patterns in `labels.rules` and `workflows` that match no tracked file, so renamed or deleted directories cannot silently disable labels and CI triggers
 
 See [migration](docs/migration.md) and [GitHub App identity](docs/github-app.md) for the complete workflow shape.
 

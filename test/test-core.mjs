@@ -2,6 +2,7 @@ import * as core from "../src/automation-core.mjs";
 import { config } from "./fixture-config.mjs";
 
 export const classifyCheckRuns = core.classifyCheckRuns;
+export const deadPathPatterns = core.deadPathPatterns;
 export const escapeMarkdownCell = core.escapeMarkdownCell;
 export const gateConclusion = core.gateConclusion;
 export const globToRegex = core.globToRegex;

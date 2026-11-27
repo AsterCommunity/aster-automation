@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   classifyCheckRuns,
+  deadPathPatterns,
   escapeMarkdownCell,
   expectedWorkflows,
   gateConclusion,
@@ -20,6 +21,61 @@ test("glob matching handles root and nested recursive paths", () => {
   assert.match("crates/model/Cargo.toml", globToRegex("**/Cargo.toml"));
   assert.match("src/webdav/mod.rs", globToRegex("src/webdav/**"));
   assert.doesNotMatch("src/storage/mod.rs", globToRegex("src/webdav/**"));
+});
+
+test("glob single star matches a prefix within one path segment", () => {
+  assert.match("src/api/routes/upload.rs", globToRegex("src/api/routes/upload*"));
+  assert.match("src/api/routes/upload_batch.rs", globToRegex("src/api/routes/upload*"));
+  assert.doesNotMatch("src/api/routes/upload/nested.rs", globToRegex("src/api/routes/upload*"));
+  assert.doesNotMatch("src/api/routes/upload.rs", globToRegex("src/api/routes/*.rs/more"));
+});
+
+test("glob double star matches zero or more segments and never the directory itself", () => {
+  assert.match("a/b.rs", globToRegex("a/**/b.rs"));
+  assert.match("a/x/y/b.rs", globToRegex("a/**/b.rs"));
+  assert.match("src/webdav/mod.rs", globToRegex("src/webdav/**"));
+  assert.doesNotMatch("src/webdav", globToRegex("src/webdav/**"));
+  assert.doesNotMatch("a.rs", globToRegex("a/**"));
+});
+
+test("glob escapes regex metacharacters outside wildcards", () => {
+  assert.match("a+b/c(1).rs", globToRegex("a+b/**/c(1).rs"));
+  assert.doesNotMatch("aab/c(1).rs", globToRegex("a+b/**/c(1).rs"));
+  assert.match("lock_repo.rs", globToRegex("lock_repo.rs"));
+  assert.doesNotMatch("lockXrepo.rs", globToRegex("lock_repo.rs"));
+});
+
+test("dead path patterns attribute owners and dedupe shared patterns", () => {
+  const sample = {
+    labels: {
+      rules: [
+        { label: "A", paths: ["alive/**", "ghost/**"] },
+        { label: "B", paths: ["ghost/**", "src/x*.rs"] },
+      ],
+    },
+    workflows: [
+      { name: "W", paths: ["ghost/**"] },
+      { name: "V", paths: ["**/*.rs"] },
+    ],
+  };
+  const dead = deadPathPatterns(sample, ["alive/a.rs", "src/x1.rs", "lib.rs"]);
+  assert.deepEqual(dead, [{ pattern: "ghost/**", owners: ["label: A", "label: B", "workflow: W"] }]);
+});
+
+test("dead path patterns stay empty when every pattern matches a file", () => {
+  const sample = {
+    labels: { rules: [{ label: "A", paths: ["src/**", "src/api/*.rs"] }] },
+    workflows: [{ name: "W", paths: ["src/api/upload.rs"] }],
+  };
+  assert.deepEqual(deadPathPatterns(sample, ["src/api/upload.rs"]), []);
+});
+
+test("dead path patterns report everything when no files are given", () => {
+  const sample = {
+    labels: { rules: [{ label: "A", paths: ["src/**"] }, { label: "Empty", paths: [] }] },
+    workflows: [],
+  };
+  assert.deepEqual(deadPathPatterns(sample, []), [{ pattern: "src/**", owners: ["label: A"] }]);
 });
 
 test("file facts produce deterministic language, scope, and risk labels", () => {

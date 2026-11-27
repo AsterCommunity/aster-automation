@@ -1,5 +1,8 @@
 import { readdir, readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+
+import { deadPathPatterns } from "./automation-core.mjs";
 
 function workflowName(source) {
   return source.match(/^name:\s*(.+)$/m)?.[1]?.trim();
@@ -18,6 +21,16 @@ function subscribedWorkflows(source) {
     names.push(match[1].trim());
   }
   return names;
+}
+
+// Tracked files are exactly the paths GitHub's workflow path filters can
+// match, so patterns are audited against `git ls-files` rather than a
+// filesystem walk, which would also see gitignored build output.
+function listTrackedFiles(workspace) {
+  const result = spawnSync("git", ["ls-files", "-z"], { cwd: workspace, maxBuffer: 64 * 1024 * 1024 });
+  if (result.error) throw new Error(`unable to list repository files: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`git ls-files failed: ${result.stderr.toString().trim()}`);
+  return result.stdout.toString().split("\0").filter(Boolean);
 }
 
 export async function validateRepositoryContract({ workspace, config }) {
@@ -43,5 +56,10 @@ export async function validateRepositoryContract({ workspace, config }) {
   if (missingWorkflows.length > 0) throw new Error(`configured workflows do not exist: ${missingWorkflows.join(", ")}`);
   if (missingSubscriptions.length > 0) throw new Error(`CI Diagnostics does not subscribe to: ${missingSubscriptions.join(", ")}`);
   if (pins.size !== 1 || !/^[0-9a-f]{40}$/.test([...pins][0] || "")) throw new Error("automation callers must share one immutable full SHA");
-  return { outcome: "validated_repository_contract", workflowCount: workflows.length, automationPin: [...pins][0], mutableActionPins };
+  const dead = deadPathPatterns(config, listTrackedFiles(workspace));
+  if (dead.length > 0) {
+    const detail = dead.map(({ pattern, owners }) => `${pattern} (${owners.join(", ")})`).join("; ");
+    throw new Error(`automation paths match no tracked files: ${detail}`);
+  }
+  return { outcome: "validated_repository_contract", workflowCount: workflows.length, automationPin: [...pins][0], mutableActionPins, deadPathPatterns: dead.length };
 }
