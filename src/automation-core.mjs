@@ -158,8 +158,11 @@ export function incidentMarker(fingerprint, config) {
 // among evicted ones, and anything at or before it counts as already seen.
 // That bounds the ledger at the cost of possibly not counting a run that was
 // never seen yet but finished before the floor, never of counting one twice.
+// A completion time can be unknown (`?`, a legacy failure whose run is gone);
+// such a point is ordered by id and attempt instead of being treated as the
+// earliest.
 const LEDGER_PATTERN = /<!-- aster-automation-ledger: (-?\d+) \| ([^>]*?) ?-->/;
-const LEDGER_ENTRY = /^([fs]):(\d+\.\d+)@(\d+)$/;
+const LEDGER_ENTRY = /^([fs]):(\d+\.\d+)@(\d+|\?)$/;
 const LEDGER_LIMIT = 200;
 
 export function runKey(run) {
@@ -174,7 +177,12 @@ export function runPoint(run) {
 export function compareRunPoints(left, right) {
   const [leftId, leftAttempt] = left.key.split(".").map(Number);
   const [rightId, rightAttempt] = right.key.split(".").map(Number);
-  return left.time - right.time || leftId - rightId || leftAttempt - rightAttempt;
+  const byTime = left.time === null || right.time === null ? 0 : left.time - right.time;
+  return byTime || leftId - rightId || leftAttempt - rightAttempt;
+}
+
+export function newestRunPoint(points) {
+  return points.reduce((newest, point) => (!newest || compareRunPoints(point, newest) > 0 ? point : newest), undefined);
 }
 
 export function parseIncidentLedger(body) {
@@ -182,24 +190,24 @@ export function parseIncidentLedger(body) {
   if (!match) return null;
   const entries = match[2].split(",").flatMap((raw) => {
     const entry = LEDGER_ENTRY.exec(raw.trim());
-    return entry ? [{ kind: entry[1], key: entry[2], time: Number(entry[3]) }] : [];
+    return entry ? [{ kind: entry[1], key: entry[2], time: entry[3] === "?" ? null : Number(entry[3]) }] : [];
   });
   return { floor: Number(match[1]), entries };
 }
 
 export function ledgerHasSeen(ledger, point) {
-  return point.time <= ledger.floor || ledger.entries.some((entry) => entry.key === point.key);
+  return (point.time !== null && point.time <= ledger.floor) || ledger.entries.some((entry) => entry.key === point.key);
 }
 
 export function recordInLedger(ledger, kind, point) {
   const entries = [...ledger.entries, { kind, ...point }].sort(compareRunPoints);
   const evicted = entries.splice(0, Math.max(0, entries.length - LEDGER_LIMIT));
-  const floor = Math.max(ledger.floor, ...evicted.map((entry) => entry.time));
+  const floor = Math.max(ledger.floor, ...evicted.flatMap((entry) => (entry.time === null ? [] : [entry.time])));
   return { floor, entries };
 }
 
 export function withIncidentLedger(body, ledger) {
-  const encoded = ledger.entries.map((entry) => `${entry.kind}:${entry.key}@${entry.time}`).join(",");
+  const encoded = ledger.entries.map((entry) => `${entry.kind}:${entry.key}@${entry.time ?? "?"}`).join(",");
   const comment = `<!-- aster-automation-ledger: ${ledger.floor} | ${encoded} -->`;
   return LEDGER_PATTERN.test(body) ? body.replace(LEDGER_PATTERN, comment) : `${body}\n${comment}`;
 }
@@ -216,14 +224,16 @@ export function parseIncidentState(body) {
   const recoveryStreak = Number(body.match(/\| Recovery streak \| (\d+) \/ \d+ \|/)?.[1] || 0);
   const verificationStatus = body.match(/\| Verification status \| ([^|]+) \|/)?.[1]?.trim() || "awaiting_verification";
   // An incident written before the ledger existed only knows its latest run
-  // link; seed it as a counted failure so the first ledger write keeps it.
+  // link; seed it as a counted failure with an unknown completion time so the
+  // first ledger write keeps it. `legacyFailureId` lets the caller resolve
+  // the real time.
   const legacyFailure = body.match(/\| Latest run \| \[open run\]\([^)]*\/runs\/(\d+)/)?.[1];
-  const ledger = parseIncidentLedger(body)
-    ?? { floor: -1, entries: legacyFailure ? [{ kind: "f", key: `${legacyFailure}.1`, time: 0 }] : [] };
-  const latestFailure = ledger.entries
-    .filter((entry) => entry.kind === "f")
-    .reduce((newest, entry) => (!newest || compareRunPoints(entry, newest) > 0 ? entry : newest), undefined);
-  return { occurrences, recoveryStreak, verificationStatus, ledger, latestFailure };
+  const parsed = parseIncidentLedger(body);
+  const ledger = parsed
+    ?? { floor: -1, entries: legacyFailure ? [{ kind: "f", key: `${legacyFailure}.1`, time: null }] : [] };
+  const legacyFailureId = !parsed && legacyFailure ? Number(legacyFailure) : undefined;
+  const latestFailure = newestRunPoint(ledger.entries.filter((entry) => entry.kind === "f"));
+  return { occurrences, recoveryStreak, verificationStatus, ledger, latestFailure, legacyFailureId };
 }
 
 export function isInfrastructureFailure(failedJobs) {

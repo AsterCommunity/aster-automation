@@ -111,6 +111,11 @@ export class GitHubClient {
     return this.paginate(this.repoPath(`/actions/runs?head_sha=${encodeURIComponent(sha)}`), "workflow_runs");
   }
 
+  // Jobs of one attempt; `listWorkflowRunJobs` returns the latest attempt's.
+  listWorkflowRunAttemptJobs(runId, attempt) {
+    return this.paginate(this.repoPath(`/actions/runs/${runId}/attempts/${attempt}/jobs`), "jobs");
+  }
+
   listPullsForCommit(sha) {
     return this.paginate(this.repoPath(`/commits/${sha}/pulls`));
   }

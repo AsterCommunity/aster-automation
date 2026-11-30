@@ -10,6 +10,7 @@ import {
   parseIncidentState,
   renderDiagnosticsComment,
   ledgerHasSeen,
+  newestRunPoint,
   recordInLedger,
   renderIncidentBody,
   runKey,
@@ -124,6 +125,23 @@ function reusableIncident(issues, marker) {
   return candidates.length > 0 ? candidates.reduce(newestIssue) : null;
 }
 
+// Parses an incident and resolves the completion time of a legacy failure,
+// which the issue body never recorded. A run that can no longer be read keeps
+// an unknown time and is ordered by id and attempt.
+async function incidentState(client, body) {
+  const state = parseIncidentState(body);
+  if (state.legacyFailureId === undefined) return state;
+  let time = null;
+  try {
+    time = runPoint(await client.getWorkflowRun(state.legacyFailureId)).time;
+  } catch {
+    time = null;
+  }
+  const entries = state.ledger.entries.map((entry) => (entry.time === null && entry.kind === "f" ? { ...entry, time } : entry));
+  const ledger = { ...state.ledger, entries };
+  return { ...state, ledger, latestFailure: newestRunPoint(entries.filter((entry) => entry.kind === "f")) };
+}
+
 async function updateIncidentOnFailure(client, run, jobs, config) {
   const failedJobs = jobs.filter((job) => ["failure", "timed_out", "action_required"].includes(job.conclusion));
   if (failedJobs.length === 0) failedJobs.push({
@@ -139,12 +157,30 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
   const relatedIssues = issues.filter((issue) => issue.state === "open" && !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
   const existing = reusableIncident(issues, marker);
   const state = existing
-    ? parseIncidentState(existing.body)
+    ? await incidentState(client, existing.body)
     : { occurrences: 0, recoveryStreak: 0, ledger: { floor: -1, entries: [] } };
   const point = runPoint(run);
   // A failure is counted once, whatever order sweeps and redeliveries visit
   // it in; an already counted run changes nothing, including other incidents.
   if (ledgerHasSeen(state.ledger, point)) return;
+  const ledger = recordInLedger(state.ledger, "f", point);
+  const newest = newestRunPoint(state.ledger.entries);
+  if (existing && newest && compareRunPoints(point, newest) < 0) {
+    // A failure that completed before runs already counted (it arrived late)
+    // is a real occurrence, but it must not reset recovery, reopen the
+    // incident or replace its latest run.
+    const occurrences = state.occurrences + 1;
+    const body = withIncidentLedger(
+      existing.body.replace(/\| Occurrences \| \d+ \|/, `| Occurrences | ${occurrences} |`),
+      ledger,
+    );
+    await client.updateIssue(existing.number, { body });
+    if (occurrences >= config.incidents.flakyOccurrences) {
+      const snapshot = (existing.labels || []).map((label) => label.name ?? label);
+      await applyLabels(client, existing.number, snapshot, [...snapshot, config.incidents.flakyLabel]);
+    }
+    return;
+  }
   const body = renderIncidentBody({
     fingerprint,
     workflowName: run.name,
@@ -155,7 +191,7 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
     occurrences: state.occurrences + 1,
     recoveryStreak: 0,
     verificationStatus: "awaiting_verification",
-    ledger: recordInLedger(state.ledger, "f", point),
+    ledger,
   }, config);
   const labels = [config.incidents.failureLabel];
   if (isInfrastructureFailure(failedJobs)) labels.push(config.incidents.infrastructureLabel);
@@ -179,7 +215,7 @@ async function updateIncidentOnSuccess(client, run, config) {
   const issues = await client.listOpenIssues([config.incidents.failureLabel]);
   const matching = issues.filter((issue) => !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
   for (const issue of matching) {
-    const state = parseIncidentState(issue.body);
+    const state = await incidentState(client, issue.body);
     const point = runPoint(run);
     // Count each success once, and only when it completed after the newest
     // counted failure; a successful rerun of the failing run counts.
@@ -265,7 +301,9 @@ export async function runCiDiagnostics({ client, event, config }) {
   const swept = [];
   for (const candidate of [...runs.values()].sort((left, right) => compareRunPoints(runPoint(left), runPoint(right)))) {
     if (["failure", "timed_out", "action_required"].includes(candidate.conclusion)) {
-      const jobs = (await client.listWorkflowRunJobs(candidate.id)).map(normalizeJob);
+      // The failed jobs of this attempt, not of a later rerun, define the
+      // incident fingerprint.
+      const jobs = (await client.listWorkflowRunAttemptJobs(candidate.id, candidate.run_attempt || 1)).map(normalizeJob);
       await updateIncidentOnFailure(client, candidate, jobs, config);
     } else if (candidate.conclusion === "success") {
       await updateIncidentOnSuccess(client, candidate, config);

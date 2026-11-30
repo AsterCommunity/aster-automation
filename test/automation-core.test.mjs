@@ -192,6 +192,7 @@ test("incident state and fingerprint are stable across failed job ordering", () 
     verificationStatus: "awaiting_verification",
     ledger: { floor: -1, entries: [] },
     latestFailure: undefined,
+    legacyFailureId: undefined,
   });
 });
 

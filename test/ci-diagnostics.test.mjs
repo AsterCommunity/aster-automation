@@ -25,6 +25,12 @@ function eventFor(run) {
 
 function requiredMethods(overrides = {}) {
   return {
+    // Incident handling reads the jobs of a specific attempt; tests describe
+    // them once through listWorkflowRunJobs.
+    listWorkflowRunAttemptJobs: async (runId) => (overrides.listWorkflowRunJobs ? overrides.listWorkflowRunJobs(runId) : []),
+    getWorkflowRun: async () => {
+      throw new Error("GET /actions/runs failed (404): Not Found");
+    },
     ensureLabel: async () => {},
     addIssueLabels: async () => {},
     removeIssueLabel: async () => {},
@@ -717,4 +723,78 @@ test("a legacy incident keeps its latest failure counted after the first ledger 
   await runCiDiagnostics({ client, event: eventFor({ ...failingRun(500, 1, "2026-11-30T01:00:00Z"), pull_requests: [] }) });
   assert.match(issues[0].body, /\| Occurrences \| 1 \|/);
   assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/);
+});
+
+function legacyIncident(fingerprintRunId) {
+  const fingerprint = incidentFingerprint({ workflowName: "Rust CI", branch: "master", failedJobs: [{ name: "Tests" }] });
+  return {
+    number: 1,
+    state: "open",
+    labels: ["CI: Failure"],
+    body: renderIncidentBody({
+      fingerprint,
+      workflowName: "Rust CI",
+      branch: "master",
+      runUrl: `https://example.test/actions/runs/${fingerprintRunId}`,
+      sha: "abc123",
+      failedJobs: [{ name: "Tests", steps: [] }],
+      occurrences: 1,
+    }),
+  };
+}
+
+test("a legacy failure is ordered by its real completion time", async () => {
+  const succeeded = (id, at) => ({ ...failingRun(id, 1, at), conclusion: "success" });
+  const { client, issues } = incidentTracker(() => [succeeded(501, "2026-11-30T01:00:00Z"), succeeded(502, "2026-11-30T02:00:00Z")]);
+  client.getWorkflowRun = async (id) => failingRun(id, 1, "2026-11-30T03:00:00Z");
+  issues.push(legacyIncident(500));
+  await runCiDiagnostics({ client, event: eventFor({ ...succeeded(502, "2026-11-30T02:00:00Z"), pull_requests: [] }) });
+  assert.equal(issues[0].state, "open", "successes before the legacy failure must not recover it");
+  assert.match(issues[0].body, /Recovery streak \| 0 \/ 2/);
+});
+
+test("a legacy failure whose run is gone is ordered by run id, not as the earliest", async () => {
+  const succeeded = (id) => ({ ...failingRun(id, 1, "2026-11-30T01:00:00Z"), conclusion: "success" });
+  const { client, issues } = incidentTracker(() => [succeeded(499), succeeded(501)]);
+  issues.push(legacyIncident(500));
+  await runCiDiagnostics({ client, event: eventFor({ ...succeeded(501), pull_requests: [] }) });
+  assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/, "only the run after the failure counts");
+  assert.match(issues[0].body, /f:500\.1@\?/);
+});
+
+test("failed jobs are read from the processed attempt, keeping the fingerprint", async () => {
+  const requested = [];
+  const failed = failingRun(500, 1, "2026-11-30T01:00:00Z");
+  const rerun = { ...failingRun(500, 2, "2026-11-30T02:00:00Z"), conclusion: "success" };
+  const { client, issues } = incidentTracker(() => [rerun]);
+  client.listWorkflowRunAttemptJobs = async (id, attempt) => {
+    requested.push(`${id}.${attempt}`);
+    return attempt === 1
+      ? [{ name: "Tests", status: "completed", conclusion: "failure", html_url: "https://example.test/job", steps: [] }]
+      : [{ name: "Tests", status: "completed", conclusion: "success", html_url: "https://example.test/job", steps: [] }];
+  };
+  await runCiDiagnostics({ client, event: eventFor({ ...failed, pull_requests: [] }) });
+  await runCiDiagnostics({ client, event: eventFor({ ...failed, pull_requests: [] }) });
+  assert.deepEqual([...new Set(requested)], ["500.1"]);
+  assert.equal(issues.length, 1, "a redelivered earlier attempt must not open a second incident");
+  assert.match(issues[0].body, /\| Tests \|/);
+});
+
+test("a failure that completed before counted runs only adds an occurrence", async () => {
+  const succeeded = (id, at) => ({ ...failingRun(id, 1, at), conclusion: "success" });
+  let siblings = [
+    failingRun(100, 1, "2026-11-30T01:00:00Z"),
+    succeeded(101, "2026-11-30T02:00:00Z"),
+    succeeded(102, "2026-11-30T03:00:00Z"),
+  ];
+  const { client, issues } = incidentTracker(() => siblings);
+  await runCiDiagnostics({ client, event: eventFor({ ...succeeded(102, "2026-11-30T03:00:00Z"), pull_requests: [] }) });
+  assert.equal(issues[0].state, "closed");
+  // Run 90 failed at 00:30 but its result arrives only now.
+  siblings = [failingRun(90, 1, "2026-11-30T00:30:00Z"), ...siblings];
+  await runCiDiagnostics({ client, event: eventFor({ ...failingRun(90, 1, "2026-11-30T00:30:00Z"), pull_requests: [] }) });
+  assert.equal(issues[0].state, "closed", "a late older failure must not reopen a recovered incident");
+  assert.match(issues[0].body, /\| Occurrences \| 2 \|/);
+  assert.match(issues[0].body, /Recovery streak \| 2 \/ 2/);
+  assert.match(issues[0].body, /actions\/runs\/100\)/, "the latest run stays the newest failure");
 });
