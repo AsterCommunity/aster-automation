@@ -14,7 +14,10 @@ import { join } from "node:path";
 
 export const BEGIN_MARKER = "# BEGIN aster-automation managed block (sync with scripts/clippy-contract.mjs; do not edit)";
 export const END_MARKER = "# END aster-automation managed block";
-const ARRAY_START = /^disallowed-methods\s*=\s*\[\s*(#.*)?$/;
+// TOML spells the key bare or quoted; all three name the same key.
+const KEY = String.raw`(?:disallowed-methods|"disallowed-methods"|'disallowed-methods')`;
+const KEY_LINE = new RegExp(String.raw`^${KEY}\s*=`);
+const ARRAY_START = new RegExp(String.raw`^${KEY}\s*=\s*\[\s*(#.*)?$`);
 const ARRAY_END = /^\]\s*(#.*)?$/;
 const INDENT = "  ";
 
@@ -110,7 +113,7 @@ export function renderManagedLines(entries) {
 // Locates the `disallowed-methods` array and the managed block inside it.
 // Returns line indexes; `begin`/`end` are -1 when the block is absent.
 export function locateManagedBlock(lines) {
-  const keyLines = lines.flatMap((line, index) => (/^disallowed-methods\s*=/.test(line.trim()) ? [index] : []));
+  const keyLines = lines.flatMap((line, index) => (KEY_LINE.test(line.trim()) ? [index] : []));
   if (keyLines.length > 1) throw new Error("clippy.toml defines disallowed-methods more than once");
   const arrayStart = lines.findIndex((line) => ARRAY_START.test(line.trim()));
   if (keyLines.length === 1 && arrayStart < 0) {

@@ -140,6 +140,19 @@ test("downgrading keeps the markers and drops entries the release cannot replace
   });
 });
 
+test("quoted keys are the same array, never a duplicate", async () => {
+  for (const key of ["\"disallowed-methods\"", "'disallowed-methods'"]) {
+    await withWorkspace({ lockVersions: ["0.1.0-alpha.6"], clippy: `${key} = [\n]\n` }, async (root) => {
+      const content = await sync(root);
+      assert.equal(content.split("\n")[0], `${key} = [`);
+      assert.equal((content.match(/disallowed-methods/g) || []).length, 1, content);
+    });
+    await withWorkspace({ lockVersions: ["0.1.0-alpha.6"], clippy: `${key} = [\n]\ndisallowed-methods = [\n]\n` }, async (root) => {
+      await assert.rejects(planClippyContract({ workspace: root, contract }), /more than once/);
+    });
+  }
+});
+
 test("CRLF files keep their line endings", async () => {
   await withWorkspace({ lockVersions: ["0.1.0-alpha.6"], clippy: "disallowed-methods = [\r\n]\r\n" }, async (root) => {
     const content = await sync(root);
