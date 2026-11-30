@@ -11,7 +11,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - One aggregate Check Run for path-filtered workflows.
 - One separate `PR Readiness` Check Run for external checks, mergeability, draft state, current-head human review, and unresolved threads.
 - One update-in-place diagnostic comment per pull request HEAD.
-- Fingerprinted default-branch and scheduled CI incident Issues that accumulate recurrences, reopen after later regressions, and close after consecutive-success recovery; each event sweeps every completed run of its commit, so an event displaced by the per-SHA concurrency group is not lost.
+- Fingerprinted default-branch and scheduled CI incident Issues that accumulate recurrences, reopen after later regressions, and close after consecutive-success recovery; each event sweeps every completed run of its commit, so an event displaced by the per-SHA concurrency group is not lost. Each counted run is an append-only state record comment and the issue body is a summary derived from them, so concurrent events for different commits never overwrite each other's counts.
 - Scheduled open-PR reconciliation that repairs missed events, fork routing gaps, stale labels, readiness reports, and tracking-issue lifecycle.
 - Deterministic milestone release-readiness dashboards and repository workflow/pin contract validation.
 - Superseded-head cleanup and closed pull request recovery that terminate abandoned pending gates across the full PR history.
@@ -25,6 +25,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - The repository configuration is JSON, bounded to 256 KiB, validated before API writes, and constrained to `GITHUB_WORKSPACE`.
 - A GitHub App installation token is the intended production identity. A workflow `GITHUB_TOKEN` remains suitable during migration.
 - Models do not control merge, release, priority, security, or incident closure decisions.
+- Incident state records are trusted only from bot authors (GitHub Apps and `github-actions`); a record comment posted by a person is ignored, so anyone able to comment cannot change an incident's counts.
 
 ## Usage
 

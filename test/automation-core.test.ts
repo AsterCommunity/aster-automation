@@ -181,7 +181,7 @@ test("incident state and fingerprint are stable across failed job ordering", () 
     branch: "master",
     runUrl: "https://example.test/run",
     sha: "abcdef",
-    failedJobs: [{ name: "Tests", steps: [] }],
+    failedJobs: [{ name: "Tests", failedStep: "See job log", url: null }],
     occurrences: 3,
     recoveryStreak: 1,
   });
@@ -202,7 +202,7 @@ test("incident body records verification state for recovery sweeps", () => {
     branch: "master",
     runUrl: "https://example.test/run",
     sha: "deadbeef",
-    failedJobs: [{ name: "Tests", steps: [] }],
+    failedJobs: [{ name: "Tests", failedStep: "See job log", url: null }],
     verificationStatus: "recovering",
   });
   assert.match(body, /Verification status \| recovering/);

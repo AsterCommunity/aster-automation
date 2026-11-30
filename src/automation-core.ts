@@ -92,7 +92,10 @@ export interface IncidentLedger {
   entries: LedgerEntry[];
 }
 
-/** Machine-readable state stored in an incident issue body. */
+/**
+ * Machine-readable state stored in an incident issue body by releases before
+ * state records; it seeds the baseline record when such an incident migrates.
+ */
 export interface IncidentState {
   /** Failures counted for this fingerprint, including before a reopen. */
   occurrences: number;
@@ -344,19 +347,23 @@ export function incidentMarker(fingerprint: string, config: AutomationConfig): s
 // completion time, then id, then attempt; ids and attempts alone say nothing
 // about when an attempt finished.
 //
-// The ledger records counted points as `f:<id>.<attempt>@<seconds>` (failures)
-// and `s:...` (successes). Sweeps and redeliveries revisit runs in any order,
-// so counting is decided by membership: an older run that completes late is
-// still new. The ledger keeps the newest entries; `floor` is the latest time
-// among evicted ones, and anything at or before it counts as already seen.
-// That bounds the ledger at the cost of possibly not counting a run that was
-// never seen yet but finished before the floor, never of counting one twice.
-// A completion time can be unknown (`?`, a legacy failure whose run is gone);
-// such a point is ordered by id and attempt instead of being treated as the
-// earliest.
+// Sweeps and redeliveries revisit runs in any order, so counting is decided by
+// membership in the ledger: an older run that completes late is still new. The
+// ledger keeps the newest entries; `floor` is the latest time among evicted
+// ones, and anything at or before it counts as already seen. That bounds the
+// ledger at the cost of possibly not counting a run that was never seen yet
+// but finished before the floor, never of counting one twice. A completion
+// time can be unknown (a legacy failure whose run is gone); such a point is
+// ordered by id and attempt instead of being treated as the earliest.
+//
+// The ledger is rebuilt by replaying an incident's state records (see
+// incident-log.ts). Releases before them stored it in the issue body as
+// `<!-- aster-automation-ledger: <floor> | f:<id>.<attempt>@<seconds>,s:... -->`
+// (`?` for an unknown time), which is still read to migrate such incidents.
 const LEDGER_PATTERN = /<!-- aster-automation-ledger: (-?\d+) \| ([^>]*?) ?-->/;
 const LEDGER_ENTRY = /^([fs]):(\d+\.\d+)@(\d+|\?)$/;
-// Keeps the encoded ledger well inside GitHub's 65536-character body limit.
+// Bounds the replayed ledger; the earlier body encoding needed it to stay well
+// inside GitHub's 65536-character body limit, and replay keeps the same floor.
 const LEDGER_LIMIT = 200;
 
 /**
@@ -403,8 +410,9 @@ export function newestRunPoint<P extends RunPoint>(points: readonly P[]): P | un
 }
 
 /**
- * Reads the ledger comment from an incident body. Malformed entries are
- * skipped rather than failing the whole incident.
+ * Reads the ledger comment from an incident body written by an earlier
+ * release. Malformed entries are skipped rather than failing the whole
+ * incident.
  *
  * @returns The ledger, or null when the body has none (a legacy incident).
  */
@@ -440,11 +448,33 @@ export function recordInLedger(ledger: IncidentLedger, kind: LedgerKind, point: 
   return { floor, entries };
 }
 
-/** Replaces the ledger comment in `body`, or appends one. */
-export function withIncidentLedger(body: string, ledger: IncidentLedger): string {
-  const encoded = ledger.entries.map((entry) => `${entry.kind}:${entry.key}@${entry.time ?? "?"}`).join(",");
-  const comment = `<!-- aster-automation-ledger: ${ledger.floor} | ${encoded} -->`;
-  return LEDGER_PATTERN.test(body) ? body.replace(LEDGER_PATTERN, comment) : `${body}\n${comment}`;
+/**
+ * One failed job of an incident as it is recorded and rendered: its name, the
+ * name of its first failed step and its log link.
+ */
+export interface IncidentJob {
+  name: string;
+  /** The first failed step, or `See job log` when no step failed. */
+  failedStep: string;
+  /** Link to the job log; null renders the run link instead. */
+  url: string | null;
+}
+
+/** The recorded form of a failed job; see {@link IncidentJob}. */
+export function incidentJob(job: NormalizedJob): IncidentJob {
+  return { name: job.name, failedStep: failedStep(job), url: job.htmlUrl || null };
+}
+
+/**
+ * Marks an incident body as a summary rendered from the incident's state
+ * records (see incident-log.ts). A body without it was written by an earlier
+ * release and still holds the authoritative state itself.
+ */
+export const INCIDENT_SUMMARY_MARKER = "<!-- aster-automation-incident-summary: v1 -->";
+
+/** Whether `body` is a summary rendered from state records. */
+export function isIncidentSummary(body: string | null | undefined): boolean {
+  return body?.includes(INCIDENT_SUMMARY_MARKER) === true;
 }
 
 /** Content of an incident issue body. */
@@ -454,39 +484,45 @@ export interface IncidentBodyInput {
   /** Head branch of the run; rendered as text even when GitHub omits it. */
   branch: string | null | undefined;
   /** Link to the latest failing run. */
-  runUrl: string | undefined;
-  sha: string;
-  failedJobs: readonly NormalizedJob[];
+  runUrl: string | null | undefined;
+  /** Commit of the latest failing run. */
+  sha: string | null | undefined;
+  failedJobs: readonly IncidentJob[];
   /** Defaults to 1. */
   occurrences?: number;
   /** Defaults to 0. */
   recoveryStreak?: number;
   /** Defaults to `awaiting_verification`. */
   verificationStatus?: string;
-  /** Omitted or null renders no ledger comment. */
-  ledger?: IncidentLedger | null;
+  /** Head of the incident's branch, recorded by repository reconciliation. */
+  latestBranchCommit?: string | undefined;
 }
 
 /**
- * Renders an incident issue body. The table rows are parsed back by
- * {@link parseIncidentState} and matched by `incidentMatchesWorkflow`, so
- * their wording is part of the stored format.
+ * Renders an incident issue summary. The table rows are matched by
+ * `incidentMatchesWorkflow` and repository reconciliation, and parsed back by
+ * {@link parseIncidentState} for bodies written by earlier releases, so their
+ * wording is part of the stored format.
  */
-export function renderIncidentBody({ fingerprint, workflowName, branch, runUrl, sha, failedJobs, occurrences = 1, recoveryStreak = 0, verificationStatus = "awaiting_verification", ledger = null }: IncidentBodyInput, config: AutomationConfig): string {
+export function renderIncidentBody({ fingerprint, workflowName, branch, runUrl, sha, failedJobs, occurrences = 1, recoveryStreak = 0, verificationStatus = "awaiting_verification", latestBranchCommit }: IncidentBodyInput, config: AutomationConfig): string {
   const target = config.incidents.recoverySuccesses;
-  const rows = failedJobs.map((job) => `| ${escapeMarkdownCell(job.name)} | ${escapeMarkdownCell(failedStep(job))} | [logs](${job.htmlUrl || runUrl}) |`);
-  const rendered = `${incidentMarker(fingerprint, config)}\n## CI failure\n\n| Field | Value |\n| --- | --- |\n| Workflow | ${escapeMarkdownCell(workflowName)} |\n| Branch | \`${escapeMarkdownCell(branch)}\` |\n| Commit | \`${escapeMarkdownCell(sha)}\` |\n| Latest run | [open run](${runUrl}) |\n| Occurrences | ${occurrences} |\n| Recovery streak | ${recoveryStreak} / ${target} |\n| Verification status | ${escapeMarkdownCell(verificationStatus)} |\n\n### Failed jobs\n\n| Job | Failed step | Details |\n| --- | --- | --- |\n${rows.join("\n")}\n\nThis issue is updated by trusted automation and closes after ${target} consecutive successful runs of the same workflow and branch.`;
-  return ledger ? withIncidentLedger(rendered, ledger) : rendered;
+  const link = (label: string, url: string | null | undefined): string => (url ? `[${label}](${url})` : "-");
+  const rows = failedJobs.map((job) => `| ${escapeMarkdownCell(job.name)} | ${escapeMarkdownCell(job.failedStep)} | ${link("logs", job.url || runUrl)} |`);
+  const branchCommit = latestBranchCommit ? `| Latest branch commit | \`${escapeMarkdownCell(latestBranchCommit)}\` |\n` : "";
+  return `${incidentMarker(fingerprint, config)}\n${INCIDENT_SUMMARY_MARKER}\n## CI failure\n\n| Field | Value |\n| --- | --- |\n| Workflow | ${escapeMarkdownCell(workflowName)} |\n| Branch | \`${escapeMarkdownCell(branch)}\` |\n| Commit | \`${escapeMarkdownCell(sha)}\` |\n${branchCommit}| Latest run | ${link("open run", runUrl)} |\n| Occurrences | ${occurrences} |\n| Recovery streak | ${recoveryStreak} / ${target} |\n| Verification status | ${escapeMarkdownCell(verificationStatus)} |\n\n### Failed jobs\n\n| Job | Failed step | Details |\n| --- | --- | --- |\n${rows.join("\n")}\n\nThis issue is updated by trusted automation and closes after ${target} consecutive successful runs of the same workflow and branch. Its state is recorded in the automation's comments below; this summary is regenerated from them.`;
 }
 
-/** Parses the state stored in an incident issue body. */
+/**
+ * Parses the state an earlier release stored in an incident issue body: the
+ * occurrence and recovery rows, and the run ledger when present.
+ */
 export function parseIncidentState(body: string): IncidentState {
   const occurrences = Number(body.match(/\| Occurrences \| (\d+) \|/)?.[1] || 0);
   const recoveryStreak = Number(body.match(/\| Recovery streak \| (\d+) \/ \d+ \|/)?.[1] || 0);
   const verificationStatus = body.match(/\| Verification status \| ([^|]+) \|/)?.[1]?.trim() || "awaiting_verification";
   // An incident written before the ledger existed only knows its latest run
   // link; seed it as a counted failure with an unknown completion time so the
-  // first ledger write keeps it. The failing attempt is unknown, so the key
+  // baseline record keeps it. The failing attempt is unknown, so the key
   // uses the sentinel attempt 0 ("some attempt of this run"); a failure of any
   // attempt of that run is treated as counted, while a successful rerun still
   // orders after it. `legacyFailureId` lets the caller resolve the real time.

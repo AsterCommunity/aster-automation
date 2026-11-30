@@ -5,39 +5,48 @@
  * the diagnostics comment and readiness of every open pull request at the
  * run's head. For a default-branch or scheduled run it maintains fingerprinted
  * CI incident issues: failures open, update or reopen them, and consecutive
- * successes close them. Every write is idempotent, so redelivered or
+ * successes close them. Incident state is kept in append-only state records
+ * (see incident-log.ts), so concurrent events for different commits never
+ * overwrite each other's counts. Every write is idempotent, so redelivered or
  * reordered events and scheduled reconciliation converge on the same state.
  */
 
 import {
   FAILED_CONCLUSIONS,
   classifyCheckRuns,
+  compareRunPoints,
   expectedWorkflows,
   gateConclusion,
   incidentFingerprint,
+  incidentJob,
   incidentMarker,
-  compareRunPoints,
   incidentMatchesWorkflow,
-  isOneOf,
+  isIncidentSummary,
   isInfrastructureFailure,
+  isOneOf,
   parseIncidentState,
   renderDiagnosticsComment,
-  ledgerHasSeen,
-  ledgerHasSeenFailure,
-  newestRunPoint,
-  parseIncidentLedger,
-  recordInLedger,
   renderIncidentBody,
   runKey,
   runPoint,
-  withIncidentLedger,
 } from "./automation-core.ts";
-import type { GateState, IncidentState, NormalizedJob, WorkflowResult, WorkflowRunSummary } from "./automation-core.ts";
+import type { GateState, NormalizedJob, WorkflowResult, WorkflowRunSummary } from "./automation-core.ts";
 import type { AutomationConfig } from "./config.ts";
 import { isHttpError } from "./github-client.ts";
 import type { GitHubApi } from "./github-client.ts";
 import { checkRunUpdate, hasWorkflowName } from "./github-types.ts";
-import type { ActionEvent, CheckRunRequest, Issue, IssueWithBody, NamedWorkflowRun, PullReference, PullRequest, WorkflowJob } from "./github-types.ts";
+import type { ActionEvent, CheckRunRequest, Issue, IssueRequest, IssueWithBody, NamedWorkflowRun, PullReference, PullRequest, WorkflowJob } from "./github-types.ts";
+import {
+  EMPTY_BASELINE,
+  applyIncidentEvent,
+  deriveIncident,
+  encodeIncidentRecord,
+  failureDetailsFromBody,
+  firstRecordId,
+  initialIncident,
+  readIncidentLog,
+} from "./incident-log.ts";
+import type { DerivedIncident, IncidentBaseline, IncidentEffect, IncidentEvent } from "./incident-log.ts";
 import { applyLabels, labelNames } from "./labels.ts";
 import { updateReadinessOrError } from "./pr-readiness.ts";
 import type { ReadinessOutcome } from "./pr-readiness.ts";
@@ -193,10 +202,6 @@ export async function reconcilePullDiagnostics(client: CiClient, pull: PullRefer
   return { outcome: "reconciled_pull_gate", pull: current.number, sha, gate: gateState, workflows };
 }
 
-function recoveryPattern(config: AutomationConfig): RegExp {
-  return new RegExp(`\\| Recovery streak \\| \\d+ \\/ ${config.incidents.recoverySuccesses} \\|`);
-}
-
 // The most recently updated issue, then the highest number.
 function newestIssue<I extends Issue>(first: I, second: I): I {
   const firstUpdated = Date.parse(first.updated_at || first.created_at || "0");
@@ -214,32 +219,242 @@ function reusableIncident(issues: readonly Issue[], marker: string): IssueWithBo
   return candidates.length > 0 ? candidates.reduce(newestIssue) : null;
 }
 
-// Parses an incident and resolves the completion time of a legacy failure,
-// which the issue body never recorded. A run that can no longer be read keeps
-// an unknown time and is ordered by id and attempt.
-async function incidentState(client: CiClient, body: string): Promise<IncidentState> {
-  const state = parseIncidentState(body);
-  if (state.legacyFailureId === undefined) return state;
-  // The run's latest attempt may be a rerun that finished later; use the
-  // newest attempt that failed. Only a missing run (404) leaves the time
-  // unknown; any other error propagates so the event is retried instead of
-  // recording `?` permanently.
-  let time: number | null = null;
-  try {
-    const latest = await client.getWorkflowRun(state.legacyFailureId);
-    for (let attempt = latest.run_attempt || 1; attempt >= 1; attempt -= 1) {
-      const run = attempt === (latest.run_attempt || 1) ? latest : await client.getWorkflowRunAttempt(state.legacyFailureId, attempt);
-      if (isOneOf(run.conclusion, FAILED_CONCLUSIONS)) {
-        time = runPoint(run).time;
-        break;
+// Incident state lives in append-only state records (see incident-log.ts);
+// the issue body is a summary rendered from them. A writer reads the records,
+// decides with the replayed state whether its run changes anything, appends a
+// record when it does, and then refreshes the summary from all records.
+
+// What identifies an incident: its fingerprint and the workflow and branch it
+// tracks. Constant for the life of the issue.
+interface IncidentIdentity {
+  fingerprint: string;
+  workflowName: string;
+  branch: string | null | undefined;
+}
+
+// An incident as one writer read it.
+interface IncidentView {
+  number: number;
+  /** Issue state when it was listed. */
+  state: string | undefined;
+  /** Body when it was listed, or as this writer created it. */
+  body: string;
+  labels: string[];
+  identity: IncidentIdentity;
+  /** The baseline record, or the state migrated from an earlier release's body. */
+  baseline: IncidentBaseline;
+  /** Whether `baseline` was migrated from the body and has no record yet. */
+  baselinePending: boolean;
+  derived: DerivedIncident;
+}
+
+// Comment id assumed for a record that is about to be appended: it will come
+// after every record read so far.
+const NEXT_RECORD = Number.MAX_SAFE_INTEGER;
+
+// How many times one writer re-renders a summary because other writers kept
+// appending records; each writer's own records are safe either way.
+const SUMMARY_REWRITES = 5;
+
+function incidentFingerprintOf(body: string, config: AutomationConfig): string | null {
+  // The prefix is validated to letters, digits and hyphens.
+  return new RegExp(`<!-- ${config.gate.incidentMarkerPrefix}:([0-9a-f]+) -->`).exec(body)?.[1] ?? null;
+}
+
+function describeRun(run: NamedWorkflowRun): string {
+  const label = `run ${run.id}, attempt ${run.run_attempt || 1}`;
+  return run.html_url ? `[${label}](${run.html_url})` : label;
+}
+
+// The state an earlier release stored in the body, as a baseline. A legacy
+// failure (from before the run ledger) never had its completion time
+// recorded; it is resolved here once and kept in the baseline record. A run
+// that can no longer be read keeps an unknown time and is ordered by id and
+// attempt.
+async function bodyBaseline(client: CiClient, issue: IssueWithBody, config: AutomationConfig): Promise<IncidentBaseline> {
+  const state = parseIncidentState(issue.body);
+  let { ledger } = state;
+  if (state.legacyFailureId !== undefined) {
+    // The run's latest attempt may be a rerun that finished later; use the
+    // newest attempt that failed. Only a missing run (404) leaves the time
+    // unknown; any other error propagates so the event is retried instead of
+    // recording an unknown time permanently.
+    let time: number | null = null;
+    try {
+      const latest = await client.getWorkflowRun(state.legacyFailureId);
+      for (let attempt = latest.run_attempt || 1; attempt >= 1; attempt -= 1) {
+        const run = attempt === (latest.run_attempt || 1) ? latest : await client.getWorkflowRunAttempt(state.legacyFailureId, attempt);
+        if (isOneOf(run.conclusion, FAILED_CONCLUSIONS)) {
+          time = runPoint(run).time;
+          break;
+        }
       }
+    } catch (error) {
+      if (!isHttpError(error, 404)) throw error;
     }
-  } catch (error) {
-    if (!isHttpError(error, 404)) throw error;
+    ledger = { ...ledger, entries: ledger.entries.map((entry) => (entry.time === null && entry.kind === "f" ? { ...entry, time } : entry)) };
   }
-  const entries = state.ledger.entries.map((entry) => (entry.time === null && entry.kind === "f" ? { ...entry, time } : entry));
-  const ledger = { ...state.ledger, entries };
-  return { ...state, ledger, latestFailure: newestRunPoint(entries.filter((entry) => entry.kind === "f")) };
+  return {
+    occurrences: state.occurrences,
+    recoveryStreak: state.recoveryStreak,
+    verificationStatus: state.verificationStatus,
+    open: issue.state !== "closed",
+    ledger,
+    latest: failureDetailsFromBody(issue.body, labelNames(issue.labels).includes(config.incidents.infrastructureLabel)),
+  };
+}
+
+async function readIncident(client: CiClient, issue: IssueWithBody, identity: IncidentIdentity, config: AutomationConfig): Promise<IncidentView> {
+  const log = readIncidentLog(await client.listIssueComments(issue.number));
+  // A body without the summary marker was written by an earlier release and
+  // holds the state itself, until a baseline record copies it.
+  const migrating = log.baseline === undefined && !isIncidentSummary(issue.body);
+  const baseline = log.baseline ?? (migrating ? await bodyBaseline(client, issue, config) : EMPTY_BASELINE);
+  return {
+    number: issue.number,
+    state: issue.state,
+    body: issue.body,
+    labels: labelNames(issue.labels),
+    identity,
+    baseline,
+    baselinePending: migrating,
+    derived: deriveIncident(baseline, log.events, config.incidents.recoverySuccesses),
+  };
+}
+
+function renderSummary(view: Pick<IncidentView, "identity" | "body">, derived: DerivedIncident, config: AutomationConfig): string {
+  return renderIncidentBody({
+    ...view.identity,
+    runUrl: derived.latest?.runUrl,
+    sha: derived.latest?.sha,
+    failedJobs: derived.latest?.failedJobs ?? [],
+    occurrences: derived.occurrences,
+    recoveryStreak: derived.recoveryStreak,
+    verificationStatus: derived.verificationStatus,
+    // Written by repository reconciliation; kept so the two do not fight.
+    latestBranchCommit: view.body.match(/\| Latest branch commit \| `([^`]+)` \|/)?.[1],
+  }, config);
+}
+
+function stateRequest(derived: Pick<DerivedIncident, "open">, listedState: string | undefined): IssueRequest {
+  if (!derived.open) return { state: "closed", state_reason: "completed" };
+  return listedState === "closed" ? { state: "open", state_reason: "reopened" } : { state: "open" };
+}
+
+async function ensureBaseline(client: CiClient, view: IncidentView): Promise<void> {
+  if (!view.baselinePending) return;
+  // Racing writers may both append one; replay uses the first, and both copy
+  // the same body because the body is only rewritten after a baseline exists.
+  await client.createIssueComment(view.number, encodeIncidentRecord(
+    { kind: "baseline", baseline: view.baseline },
+    "Migrated the incident state from the issue body written by an earlier release.",
+  ));
+}
+
+// Rewrites the summary, and the issue state when this writer decides it, from
+// all records, then lists the records again. Another writer may have appended
+// a record after the listing and finished first, so this write can replace a
+// newer summary; it is then rendered again. Each writer stops only after a
+// listing that follows its last write shows no new record, so whichever write
+// lands last reflects every record appended before its writer finished.
+//
+// The issue state is set only by the writer of the record that last decided
+// it (`lastTransition`) or of a later record, and by a writer that already
+// reopened the issue before appending: a writer never reverts a decision it
+// did not see, and a manual close stands until a new failure. The flaky
+// label follows the replayed occurrences too, and a failure's writer syncs
+// the infrastructure label to the replayed latest failure: racing writers
+// may each have judged them from state that missed the other's record.
+async function refreshIncident(
+  client: CiClient,
+  view: Pick<IncidentView, "number" | "state" | "body" | "labels" | "identity" | "baseline">,
+  event: IncidentEvent | null,
+  reopened: boolean,
+  config: AutomationConfig,
+): Promise<void> {
+  let seen: string | undefined;
+  let known = view.body;
+  let flaky = view.labels.includes(config.incidents.flakyLabel);
+  let infrastructure = view.labels.includes(config.incidents.infrastructureLabel);
+  for (let rewrites = 0; ; rewrites += 1) {
+    const log = readIncidentLog(await client.listIssueComments(view.number));
+    const version = log.ids.join(",");
+    if (version === seen) return;
+    if (rewrites === SUMMARY_REWRITES) {
+      throw new Error(`Incident #${view.number} kept receiving records; its counts are recorded and the next event refreshes its summary`);
+    }
+    seen = version;
+    const derived = deriveIncident(log.baseline ?? view.baseline, log.events, config.incidents.recoverySuccesses);
+    if (!flaky && derived.occurrences >= config.incidents.flakyOccurrences) {
+      await client.addIssueLabels(view.number, [config.incidents.flakyLabel]);
+      flaky = true;
+    }
+    const latestInfrastructure = derived.latest?.infrastructure === true;
+    if (event?.kind === "failure" && latestInfrastructure !== infrastructure) {
+      if (latestInfrastructure) await client.addIssueLabels(view.number, [config.incidents.infrastructureLabel]);
+      else await client.removeIssueLabel(view.number, config.incidents.infrastructureLabel);
+      infrastructure = latestInfrastructure;
+    }
+    const own = event ? firstRecordId(log, event) : undefined;
+    const decides = reopened || (own !== undefined && derived.lastTransition !== null && derived.lastTransition >= own);
+    const body = renderSummary(view, derived, config);
+    if (body === known && !decides) continue;
+    await client.updateIssue(view.number, { body, ...(decides ? stateRequest(derived, view.state) : {}) });
+    known = body;
+  }
+}
+
+// Counts `event` toward an incident unless replay says it changes nothing.
+// The labels and a reopen are written before the record, so a retry after a
+// failure part-way through still writes them (once the record exists, the
+// run is counted and a retry stops early). A failure after the record leaves
+// at most a stale summary, which any later event touching the incident
+// repairs. An event that changes nothing still repairs a stale summary or
+// migrates an incident written by an earlier release.
+async function recordIncidentEvent(client: CiClient, view: IncidentView, event: IncidentEvent, note: string, config: AutomationConfig): Promise<IncidentEffect | null> {
+  const applied = applyIncidentEvent(view.derived, event, config.incidents.recoverySuccesses, NEXT_RECORD);
+  if (!applied) {
+    // The summary and the state are written in one request, so a stale
+    // summary means the writer of this run's record never finished: the
+    // repair may then also complete the state its record decided (a close
+    // whose write failed). A current summary means that request landed, and
+    // any state change since is a maintainer's, which stands.
+    if (view.baselinePending || renderSummary(view, view.derived, config) !== view.body) {
+      await ensureBaseline(client, view);
+      await refreshIncident(client, view, event, false, config);
+    }
+    return null;
+  }
+  await ensureBaseline(client, view);
+  const desired = new Set(view.labels);
+  if (applied.state.occurrences >= config.incidents.flakyOccurrences) desired.add(config.incidents.flakyLabel);
+  if (applied.effect === "failure") {
+    desired.add(config.incidents.failureLabel);
+    if (applied.state.latest?.infrastructure) desired.add(config.incidents.infrastructureLabel);
+    else desired.delete(config.incidents.infrastructureLabel);
+  }
+  await applyLabels(client, view.number, view.labels, desired);
+  const reopened = applied.effect === "failure" && view.state === "closed";
+  if (reopened) await client.updateIssue(view.number, stateRequest(applied.state, view.state));
+  await client.createIssueComment(view.number, encodeIncidentRecord(event, note));
+  await refreshIncident(client, { ...view, labels: [...desired] }, event, reopened, config);
+  return applied.effect;
+}
+
+// Opens an incident for a fingerprint that has none, then records the failure.
+async function createIncident(client: CiClient, identity: IncidentIdentity, run: NamedWorkflowRun, event: IncidentEvent, note: string, config: AutomationConfig): Promise<void> {
+  const initial = initialIncident(EMPTY_BASELINE);
+  const derived = applyIncidentEvent(initial, event, config.incidents.recoverySuccesses, NEXT_RECORD)?.state ?? initial;
+  const labels = [config.incidents.failureLabel];
+  if (derived.latest?.infrastructure) labels.push(config.incidents.infrastructureLabel);
+  if (derived.occurrences >= config.incidents.flakyOccurrences) labels.push(config.incidents.flakyLabel);
+  // The body already shows the failure; without its record (a failure right
+  // after creation) the incident counts nothing yet, and a retry finds the
+  // issue by its marker and appends the record.
+  const body = renderSummary({ identity, body: "" }, derived, config);
+  const issue = await client.createIssue({ title: `[CI] ${run.name} failed on ${run.head_branch}`, body, labels });
+  await client.createIssueComment(issue.number, encodeIncidentRecord(event, note));
+  await refreshIncident(client, { number: issue.number, state: "open", body, labels, identity, baseline: EMPTY_BASELINE }, event, false, config);
 }
 
 // Counts a failed run attempt toward its fingerprinted incident.
@@ -255,102 +470,47 @@ async function updateIncidentOnFailure(client: CiClient, run: NamedWorkflowRun, 
     steps: [],
   });
   const fingerprint = incidentFingerprint({ workflowName: run.name, branch: run.head_branch, failedJobs });
-  const marker = incidentMarker(fingerprint, config);
+  const identity: IncidentIdentity = { fingerprint, workflowName: run.name, branch: run.head_branch };
+  const event: IncidentEvent = {
+    kind: "failure",
+    point: runPoint(run),
+    details: { runUrl: run.html_url ?? null, sha: run.head_sha, failedJobs: failedJobs.map(incidentJob), infrastructure: isInfrastructureFailure(failedJobs) },
+  };
   const issues = await client.listIssues("all", [config.incidents.failureLabel]);
-  const relatedIssues = issues.filter((issue): issue is IssueWithBody => issue.state === "open" && !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
-  const existing = reusableIncident(issues, marker);
-  const state: Pick<IncidentState, "occurrences" | "recoveryStreak" | "ledger"> = existing
-    ? await incidentState(client, existing.body)
-    : { occurrences: 0, recoveryStreak: 0, ledger: { floor: -1, entries: [] } };
-  const point = runPoint(run);
-  // A failure is counted once, whatever order sweeps and redeliveries visit
-  // it in; an already counted run changes nothing, including other incidents.
-  if (ledgerHasSeenFailure(state.ledger, point)) return;
-  const ledger = recordInLedger(state.ledger, "f", point);
-  const newest = newestRunPoint(state.ledger.entries);
-  if (existing && newest && compareRunPoints(point, newest) < 0) {
-    // A failure that completed before runs already counted (it arrived late)
-    // is a real occurrence, but it must not reset recovery, reopen the
-    // incident or replace its latest run.
-    const occurrences = state.occurrences + 1;
-    const body = withIncidentLedger(
-      existing.body.replace(/\| Occurrences \| \d+ \|/, `| Occurrences | ${occurrences} |`),
-      ledger,
-    );
-    // The label goes first: once the ledger records this run, a retry stops
-    // early and would never add it.
-    if (occurrences >= config.incidents.flakyOccurrences) {
-      const snapshot = labelNames(existing.labels);
-      await applyLabels(client, existing.number, snapshot, [...snapshot, config.incidents.flakyLabel]);
+  const existing = reusableIncident(issues, incidentMarker(fingerprint, config));
+  const view = existing ? await readIncident(client, existing, identity, config) : null;
+  const effect = view ? applyIncidentEvent(view.derived, event, config.incidents.recoverySuccesses, NEXT_RECORD)?.effect : "failure";
+  // A new failure of the workflow and branch restarts the recovery of its
+  // other open incidents: recovery needs consecutive successes. A failure
+  // that is already counted, or that completed before runs its own incident
+  // already counted, restarts nothing. The resets are recorded before this
+  // incident's record, so a retry after a partial failure still makes them;
+  // replay applies each reset once.
+  if (effect === "failure") {
+    const related = issues.filter((issue): issue is IssueWithBody => issue.number !== existing?.number && issue.state === "open" && !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
+    for (const issue of related) {
+      const relatedFingerprint = incidentFingerprintOf(issue.body, config);
+      if (!relatedFingerprint) continue;
+      const relatedView = await readIncident(client, issue, { ...identity, fingerprint: relatedFingerprint }, config);
+      await recordIncidentEvent(client, relatedView, { kind: "reset", point: event.point }, `Recorded failed ${describeRun(run)} with other failing jobs; recovery restarts.`, config);
     }
-    await client.updateIssue(existing.number, { body });
-    return;
   }
-  const body = renderIncidentBody({
-    fingerprint,
-    workflowName: run.name,
-    branch: run.head_branch,
-    runUrl: run.html_url,
-    sha: run.head_sha,
-    failedJobs,
-    occurrences: state.occurrences + 1,
-    recoveryStreak: 0,
-    verificationStatus: "awaiting_verification",
-    ledger,
-  }, config);
-  const labels = [config.incidents.failureLabel];
-  if (isInfrastructureFailure(failedJobs)) labels.push(config.incidents.infrastructureLabel);
-  if (state.occurrences + 1 >= config.incidents.flakyOccurrences) labels.push(config.incidents.flakyLabel);
-  // Any new failure of the workflow and branch restarts the recovery of its
-  // other incidents: recovery needs consecutive successes of the workflow.
-  for (const issue of relatedIssues) {
-    if (issue.number === existing?.number) continue;
-    // A failure that completed before runs this incident already counted does
-    // not reset its recovery.
-    const relatedNewest = newestRunPoint(parseIncidentLedger(issue.body)?.entries || []);
-    if (relatedNewest && compareRunPoints(point, relatedNewest) < 0) continue;
-    const resetBody = issue.body.replace(recoveryPattern(config), `| Recovery streak | 0 / ${config.incidents.recoverySuccesses} |`);
-    if (resetBody !== issue.body) await client.updateIssue(issue.number, { body: resetBody });
-  }
-  if (existing) {
-    await client.updateIssue(existing.number, {
-      body,
-      labels,
-      ...(existing.state === "closed" ? { state: "open", state_reason: "reopened" } as const : {}),
-    });
-  }
-  else await client.createIssue({ title: `[CI] ${run.name} failed on ${run.head_branch}`, body, labels });
+  const note = `Recorded failed ${describeRun(run)} at commit \`${run.head_sha}\`.`;
+  if (view) await recordIncidentEvent(client, view, event, note, config);
+  else await createIncident(client, identity, run, event, note, config);
 }
 
 // Counts a successful run attempt toward the recovery of every open incident
-// of its workflow and branch, closing those that reach the success streak.
+// of its workflow and branch; the success that completes the streak closes it.
 async function updateIncidentOnSuccess(client: CiClient, run: NamedWorkflowRun, config: AutomationConfig): Promise<void> {
   const issues = await client.listOpenIssues([config.incidents.failureLabel]);
   const matching = issues.filter((issue): issue is IssueWithBody => !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
+  const event: IncidentEvent = { kind: "success", point: runPoint(run) };
   for (const issue of matching) {
-    const state = await incidentState(client, issue.body);
-    const point = runPoint(run);
-    // Count each success once, and only when it completed after the newest
-    // counted failure; a successful rerun of the failing run counts.
-    if (ledgerHasSeen(state.ledger, point)) continue;
-    if (state.latestFailure && compareRunPoints(point, state.latestFailure) <= 0) continue;
-    const nextStreak = state.recoveryStreak + 1;
-    let body = issue.body.replace(
-      recoveryPattern(config),
-      `| Recovery streak | ${nextStreak} / ${config.incidents.recoverySuccesses} |`,
-    );
-    const recovered = nextStreak >= config.incidents.recoverySuccesses;
-    if (/\| Verification status \|/.test(body)) {
-      body = body.replace(/\| Verification status \| [^|]+ \|/, `| Verification status | ${recovered ? "recovered" : "recovering"} |`);
-    } else {
-      body = body.replace("| Recovery streak |", `| Verification status | ${recovered ? "recovered" : "recovering"} |\n| Recovery streak |`);
-    }
-    body = withIncidentLedger(body, recordInLedger(state.ledger, "s", point));
-    await client.updateIssue(issue.number, {
-      body,
-      state: recovered ? "closed" : "open",
-      state_reason: recovered ? "completed" : undefined,
-    });
+    const fingerprint = incidentFingerprintOf(issue.body, config);
+    if (!fingerprint) continue;
+    const view = await readIncident(client, issue, { fingerprint, workflowName: run.name, branch: run.head_branch }, config);
+    await recordIncidentEvent(client, view, event, `Recorded successful ${describeRun(run)}.`, config);
   }
 }
 
