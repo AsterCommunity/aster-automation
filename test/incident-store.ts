@@ -82,7 +82,9 @@ export function incidentStore(siblings: (sha: string) => WorkflowRun[] = () => [
       listWorkflowRunsForSha: async (sha) => siblings(sha),
       listWorkflowRunAttemptJobs: async () => failedTests,
       listPullsForCommit: async () => [],
-      listIssues: (_state, labels = []) => hooked("listIssues", () => issues.filter((stored) => labels.every((label) => stored.labels.includes(label))).map(copy)),
+      listIssues: (state = "open", labels = []) => hooked("listIssues", () => issues
+        .filter((stored) => (state === "all" || stored.state === state) && labels.every((label) => stored.labels.includes(label)))
+        .map(copy)),
       listOpenIssues: (labels = []) => hooked("listOpenIssues", () => issues.filter((stored) => stored.state === "open" && labels.every((label) => stored.labels.includes(label))).map(copy)),
       listIssueComments: (number) => hooked("listIssueComments", (): IssueComment[] => comments.filter((comment) => comment.issue === number).map((comment) => ({ ...comment }))),
       createIssueComment: (number, body) => hooked("createIssueComment", () => {

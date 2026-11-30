@@ -362,8 +362,9 @@ async function ensureBaseline(client: CiClient, view: IncidentView): Promise<voi
 // it (`lastTransition`) or of a later record, and by a writer that already
 // reopened the issue before appending: a writer never reverts a decision it
 // did not see, and a manual close stands until a new failure. The flaky
-// label follows the replayed occurrences too: racing writers may each have
-// judged the threshold from a count that missed the other's failure.
+// label follows the replayed occurrences too, and a failure's writer syncs
+// the infrastructure label to the replayed latest failure: racing writers
+// may each have judged them from state that missed the other's record.
 async function refreshIncident(
   client: CiClient,
   view: Pick<IncidentView, "number" | "state" | "body" | "labels" | "identity" | "baseline">,
@@ -374,6 +375,7 @@ async function refreshIncident(
   let seen: string | undefined;
   let known = view.body;
   let flaky = view.labels.includes(config.incidents.flakyLabel);
+  let infrastructure = view.labels.includes(config.incidents.infrastructureLabel);
   for (let rewrites = 0; ; rewrites += 1) {
     const log = readIncidentLog(await client.listIssueComments(view.number));
     const version = log.ids.join(",");
@@ -386,6 +388,12 @@ async function refreshIncident(
     if (!flaky && derived.occurrences >= config.incidents.flakyOccurrences) {
       await client.addIssueLabels(view.number, [config.incidents.flakyLabel]);
       flaky = true;
+    }
+    const latestInfrastructure = derived.latest?.infrastructure === true;
+    if (event?.kind === "failure" && latestInfrastructure !== infrastructure) {
+      if (latestInfrastructure) await client.addIssueLabels(view.number, [config.incidents.infrastructureLabel]);
+      else await client.removeIssueLabel(view.number, config.incidents.infrastructureLabel);
+      infrastructure = latestInfrastructure;
     }
     const own = event ? firstRecordId(log, event) : undefined;
     const decides = reopened || (own !== undefined && derived.lastTransition !== null && derived.lastTransition >= own);
@@ -406,9 +414,14 @@ async function refreshIncident(
 async function recordIncidentEvent(client: CiClient, view: IncidentView, event: IncidentEvent, note: string, config: AutomationConfig): Promise<IncidentEffect | null> {
   const applied = applyIncidentEvent(view.derived, event, config.incidents.recoverySuccesses, NEXT_RECORD);
   if (!applied) {
+    // The summary and the state are written in one request, so a stale
+    // summary means the writer of this run's record never finished: the
+    // repair may then also complete the state its record decided (a close
+    // whose write failed). A current summary means that request landed, and
+    // any state change since is a maintainer's, which stands.
     if (view.baselinePending || renderSummary(view, view.derived, config) !== view.body) {
       await ensureBaseline(client, view);
-      await refreshIncident(client, view, null, false, config);
+      await refreshIncident(client, view, event, false, config);
     }
     return null;
   }

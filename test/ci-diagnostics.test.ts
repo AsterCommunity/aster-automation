@@ -506,9 +506,11 @@ test("repeated sweeps count each failure once, including an older run that compl
   assert.match(item(store.issues, 0).body, /\| Occurrences \| 2 \|/);
   assert.ok(!item(store.issues, 0).labels.includes("CI: Flaky"));
   // Run 90 started earlier but completes after 100 and 110 were counted.
-  siblings = [failingRun(90), ...siblings];
-  await runCiDiagnostics({ client, event: pushEvent(failingRun(90)) });
+  const late = failingRun(90, 1, "2026-11-30T01:00:00Z");
+  siblings = [late, ...siblings];
+  await runCiDiagnostics({ client, event: pushEvent(late) });
   assert.match(item(store.issues, 0).body, /\| Occurrences \| 3 \|/);
+  assert.match(item(store.issues, 0).body, /\| Latest run \| \[open run\]\(https:\/\/example\.test\/actions\/runs\/90\) \|/);
 });
 
 test("a successful rerun of the failing run counts toward recovery", async () => {

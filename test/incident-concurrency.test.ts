@@ -9,7 +9,7 @@ import test from "node:test";
 
 import { runCiDiagnostics } from "./test-ci-diagnostics.ts";
 import { incidentFingerprint } from "./test-core.ts";
-import type { WorkflowRun } from "../src/github-types.ts";
+import type { IssueRequest, WorkflowRun } from "../src/github-types.ts";
 import { encodeIncidentRecord } from "../src/incident-log.ts";
 import { barrier, earlierReleaseBody, gate, incidentStore } from "./incident-store.ts";
 import { defined, item } from "./support.ts";
@@ -93,10 +93,17 @@ test("a stale summary and close that land last are rewritten by their own writer
   const aListed = gate();
   const bDone = gate();
   const bothRead = barrier(2);
+  const aPatches: IssueRequest[] = [];
   const a = store.client({
     after: { listIssueComments: (call) => (call === 1 ? bothRead() : call === 2 ? aListed.release() : undefined) },
     before: { updateIssue: (call) => (call === 1 ? bDone.wait : undefined) },
   });
+  const aUpdate = a.updateIssue;
+  a.updateIssue = async (number, patch) => {
+    const result = await aUpdate(number, patch);
+    aPatches.push(patch);
+    return result;
+  };
   const b = store.client({
     after: { listIssueComments: (call) => (call === 1 ? bothRead() : undefined) },
     before: { createIssueComment: () => aListed.wait },
@@ -111,6 +118,11 @@ test("a stale summary and close that land last are rewritten by their own writer
   assert.match(incident.body, /\| Occurrences \| 2 \|/);
   assert.match(incident.body, /Recovery streak \| 0 \/ 2/);
   assert.match(incident.body, /actions\/runs\/104\)/);
+  assert.equal(aPatches.length, 2, "A wrote its stale summary, then repaired it");
+  assert.equal(item(aPatches, 0).state, "closed");
+  assert.match(defined(item(aPatches, 0).body), /\| Occurrences \| 1 \|/);
+  assert.equal(item(aPatches, 1).state, "open");
+  assert.match(defined(item(aPatches, 1).body), /\| Occurrences \| 2 \|/);
 });
 
 test("the same run recorded twice by racing writers counts once", async () => {
@@ -140,6 +152,77 @@ test("a summary left stale by a failed write is repaired by a redelivery without
   await runCiDiagnostics({ client: store.client(), event: event(success) });
   assert.match(item(store.issues, 0).body, /Recovery streak \| 1 \/ 2/);
   assert.deepEqual(kinds(store), ["failure", "success"]);
+});
+
+test("a close whose write failed is completed by a redelivery", async () => {
+  const failure = run(100, "failure", "2026-11-30T01:00:00Z");
+  const first = run(101, "success", "2026-11-30T02:00:00Z");
+  const second = run(102, "success", "2026-11-30T03:00:00Z");
+  const store = storeWith(failure, first, second);
+  await runCiDiagnostics({ client: store.client(), event: event(failure) });
+  await runCiDiagnostics({ client: store.client(), event: event(first) });
+  const failing = store.client({ before: { updateIssue: () => {
+    throw new Error("PATCH /issues/1 failed (502): Bad Gateway");
+  } } });
+  await assert.rejects(runCiDiagnostics({ client: failing, event: event(second) }), /\(502\)/);
+  assert.equal(item(store.issues, 0).state, "open");
+  await runCiDiagnostics({ client: store.client(), event: event(second) });
+  assert.equal(item(store.issues, 0).state, "closed");
+  assert.deepEqual(kinds(store), ["failure", "success", "success"]);
+  // Once that write landed, a maintainer's reopen stands through redeliveries.
+  item(store.issues, 0).state = "open";
+  await runCiDiagnostics({ client: store.client(), event: event(second) });
+  assert.equal(item(store.issues, 0).state, "open");
+});
+
+test("a success recorded before a new incident's first failure record keeps the failure details", async () => {
+  const failure = run(100, "failure", "2026-11-30T01:00:00Z");
+  const success = run(101, "success", "2026-11-30T02:00:00Z");
+  const store = storeWith(failure, success);
+  // The failure's writer creates the issue, then the success's writer runs
+  // completely before the failure record is appended.
+  const created = gate();
+  const successDone = gate();
+  const failureWriter = store.client({
+    after: { createIssue: () => created.release() },
+    before: { createIssueComment: () => successDone.wait },
+  });
+  await Promise.all([
+    runCiDiagnostics({ client: failureWriter, event: event(failure) }),
+    created.wait.then(() => runCiDiagnostics({ client: store.client(), event: event(success) })).then(() => successDone.release()),
+  ]);
+  const incident = item(store.issues, 0);
+  assert.deepEqual(kinds(store), ["success", "failure"]);
+  assert.match(incident.body, /Recovery streak \| 1 \/ 2/, "the same streak as the completion order gives");
+  assert.match(incident.body, /actions\/runs\/100\)/, "the failure details are kept");
+  assert.equal(incident.state, "open");
+});
+
+test("racing failures leave the infrastructure label of the newest failure", async () => {
+  const original = run(100, "failure", "2026-11-30T01:00:00Z");
+  const older = run(110, "failure", "2026-11-30T02:00:00Z");
+  const newer = run(120, "failure", "2026-11-30T03:00:00Z");
+  const store = storeWith(original, older, newer);
+  const jobs = (step: string) => [{ name: "Tests", status: "completed", conclusion: "failure", html_url: null, steps: [{ name: step, conclusion: "failure" }] }];
+  const first = store.client();
+  first.listWorkflowRunAttemptJobs = async () => jobs("Check network");
+  await runCiDiagnostics({ client: first, event: event(original) });
+  assert.ok(item(store.issues, 0).labels.includes("CI: Infrastructure"));
+  // Both writers see the label and predict their own failure as the newest:
+  // the older, non-infrastructure one removes it, the newer one keeps it.
+  const bothRead = barrier(2);
+  const writer = (step: string) => {
+    const client = store.client({ after: { listIssueComments: (call) => (call === 1 ? bothRead() : undefined) } });
+    client.listWorkflowRunAttemptJobs = async () => jobs(step);
+    return client;
+  };
+  await Promise.all([
+    runCiDiagnostics({ client: writer("Check network"), event: event(newer) }),
+    runCiDiagnostics({ client: writer("Run tests"), event: event(older) }),
+  ]);
+  const incident = item(store.issues, 0);
+  assert.match(incident.body, /actions\/runs\/120\)/);
+  assert.ok(incident.labels.includes("CI: Infrastructure"), `labels: ${incident.labels.join(", ")}`);
 });
 
 test("a manual close stands on redelivery and late failures, and yields to a new failure", async () => {

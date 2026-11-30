@@ -88,4 +88,6 @@ test("the newest failure is read back from a body an earlier release wrote", () 
     infrastructure: true,
   });
   assert.equal(failureDetailsFromBody("no table", false), null);
+  const tricky = earlierReleaseBody({ fingerprint: "f", runUrl: "https://example.test/actions/runs/1", jobs: [{ name: "build ### Failed jobs on linux", step: "Build", url: "https://example.test/job" }] });
+  assert.deepEqual(failureDetailsFromBody(tricky, false)?.failedJobs.map((job) => job.name), ["build ### Failed jobs on linux"]);
 });

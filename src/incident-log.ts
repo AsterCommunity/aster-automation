@@ -136,7 +136,11 @@ export function applyIncidentEvent(state: DerivedIncident, event: IncidentEvent,
     if (ledgerHasSeenFailure(state.ledger, point)) return null;
     const newest = newestRunPoint(state.ledger.entries);
     const counted = { ...state, ledger: recordInLedger(state.ledger, "f", point), occurrences: state.occurrences + 1 };
-    if (newest && compareRunPoints(point, newest) < 0) return { state: counted, effect: "late_failure" };
+    // A late failure keeps the latest failure, unless none was recorded yet:
+    // a success can be recorded before the first failure of a new incident
+    // when another commit's event finds the issue between its creation and
+    // its first record.
+    if (newest && compareRunPoints(point, newest) < 0) return { state: { ...counted, latest: state.latest ?? event.details }, effect: "late_failure" };
     return {
       state: { ...counted, recoveryStreak: 0, verificationStatus: "awaiting_verification", open: true, latest: event.details, lastTransition: id },
       effect: "failure",
@@ -376,7 +380,8 @@ export function failureDetailsFromBody(body: string, infrastructure: boolean): F
   const runUrl = body.match(/\| Latest run \| \[open run\]\(([^)]*)\) \|/)?.[1];
   if (runUrl === undefined) return null;
   const sha = body.match(/\| Commit \| `([^`]*)` \|/)?.[1] ?? "-";
-  const table = body.split("### Failed jobs")[1] ?? "";
+  // The heading is matched as a whole line, so a job named after it cannot cut the table.
+  const table = body.split(/^### Failed jobs$/m)[1] ?? "";
   // Cells were escaped by `escapeMarkdownCell`, which turns `|` into `\|`; an
   // escaped pipe is never surrounded by spaces, so ` | ` separates cells.
   const failedJobs = table.split("\n").flatMap((line): IncidentJob[] => {
