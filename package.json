@@ -8,9 +8,13 @@
     "node": ">=24"
   },
   "scripts": {
-    "check": "node scripts/check.mjs",
-    "test": "node --test test/*.test.mjs",
-    "validate": "node scripts/check.mjs && node --test test/*.test.mjs"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "validate": "npm run typecheck && npm test"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^7.0.2"
+  }
 }

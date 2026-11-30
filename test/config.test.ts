@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { managedPullLabels, validateConfig } from "../src/config.mjs";
-import { config } from "./fixture-config.mjs";
+import { managedPullLabels, validateConfig } from "../src/config.ts";
+import { config } from "./fixture-config.ts";
 
 test("AsterDrive example satisfies the runtime configuration contract", () => {
   assert.equal(validateConfig(config), config);

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { applyLabels } from "../src/labels.mjs";
-import { labelState } from "./label-state.mjs";
+import { applyLabels } from "../src/labels.ts";
+import { labelState } from "./label-state.ts";
 
 test("only labels that differ from the snapshot are written", async () => {
   // PR automation added "Risk: High" after diagnostics read its snapshot.
@@ -19,8 +19,8 @@ test("no change makes no request", async () => {
 });
 
 test("labels that make an issue discoverable are removed last", async () => {
-  const removed = [];
-  const client = { addIssueLabels: async () => {}, removeIssueLabel: async (_number, name) => removed.push(name) };
+  const removed: string[] = [];
+  const client = { addIssueLabels: async () => {}, removeIssueLabel: async (_number: number, name: string) => removed.push(name) };
   await applyLabels(client, 7, ["Awaiting PR", "Status: In Progress"], [], { removeLast: ["Awaiting PR"] });
   assert.deepEqual(removed, ["Status: In Progress", "Awaiting PR"]);
 });

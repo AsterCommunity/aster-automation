@@ -1,9 +1,37 @@
-import { expectedWorkflows, labelsForFiles } from "./automation-core.mjs";
-import { applyLabels } from "./labels.mjs";
-import { managedPullLabels } from "./config.mjs";
-import { updateReadiness } from "./pr-readiness.mjs";
+/**
+ * The `pr-automation` entry point, run on pull request events.
+ *
+ * For an open pull request it recomputes the changed-file labels, inherits a
+ * single priority from linked issues, initializes the aggregate gate, cancels
+ * gates left on a superseded head, marks linked issues as waiting for the
+ * pull request and publishes readiness. For a closed pull request (or a manual
+ * recovery of one) it cancels every pending gate across the pull request's
+ * history and releases its linked issues.
+ */
 
-function linkedIssueQuery() {
+import { expectedWorkflows, labelsForFiles } from "./automation-core.ts";
+import { managedPullLabels } from "./config.ts";
+import type { AutomationConfig } from "./config.ts";
+import { arrayOf, field, number, property, requireObject, string } from "./decode.ts";
+import type { GitHubApi } from "./github-client.ts";
+import { decodeLabel } from "./github-types.ts";
+import type { ActionEvent, CheckRunOutput, CheckRunRequest, PullRequest, TimelineEvent } from "./github-types.ts";
+import { applyLabels } from "./labels.ts";
+import { updateReadinessOrError } from "./pr-readiness.ts";
+import type { ReadinessOutcome } from "./pr-readiness.ts";
+
+/** Result of reconciling a closed pull request. */
+export interface ClosedPullResult {
+  outcome: "reconciled_closed_pull";
+  pull: number;
+  state: "merged" | "closed";
+  sha: string | null;
+}
+
+/** Result of one `pr-automation` run: the closed-pull result, or readiness for an open pull request. */
+export type PrAutomationResult = ClosedPullResult | ReadinessOutcome;
+
+function linkedIssueQuery(): string {
   return `query($owner: String!, $repo: String!, $number: Int!) {
     repository(owner: $owner, name: $repo) {
       pullRequest(number: $number) {
@@ -19,12 +47,43 @@ function linkedIssueQuery() {
   }`;
 }
 
-async function getLinkedIssues(client, number) {
-  const response = await client.graphql(linkedIssueQuery(), { owner: client.owner, repo: client.repo, number });
-  return response.data.repository.pullRequest.closingIssuesReferences.nodes;
+function decodeNodes<T>(decode: (value: unknown, path: string) => T) {
+  return (value: unknown, path: string) => {
+    requireObject(value, path);
+    field(value, "nodes", `${path}.nodes`, arrayOf(decode));
+    return value;
+  };
 }
 
-function pullHistoryShas(pull, timeline) {
+function decodePullState(value: unknown, path: string) {
+  requireObject(value, path);
+  field(value, "number", `${path}.number`, number);
+  // GraphQL `PullRequestState`: `OPEN`, `CLOSED` or `MERGED`.
+  field(value, "state", `${path}.state`, string);
+  return value;
+}
+
+function decodeLinkedIssue(value: unknown, path: string) {
+  requireObject(value, path);
+  field(value, "number", `${path}.number`, number);
+  field(value, "labels", `${path}.labels`, decodeNodes(decodeLabel));
+  field(value, "closedByPullRequestsReferences", `${path}.closedByPullRequestsReferences`, decodeNodes(decodePullState));
+  return value;
+}
+
+type LinkedIssue = ReturnType<typeof decodeLinkedIssue>;
+
+// Issues the pull request closes through GitHub's native closing references.
+async function getLinkedIssues(client: GitHubApi, pullNumber: number): Promise<LinkedIssue[]> {
+  const response = await client.graphql(linkedIssueQuery(), { owner: client.owner, repo: client.repo, number: pullNumber });
+  const path = "data.repository.pullRequest.closingIssuesReferences.nodes";
+  const nodes = property(property(property(property(property(response, "data"), "repository"), "pullRequest"), "closingIssuesReferences"), "nodes");
+  return arrayOf(decodeLinkedIssue)(nodes, path);
+}
+
+// Every head the pull request ever had: gates may still be pending on any of
+// them, for example after a force push.
+function pullHistoryShas(pull: PullRequest, timeline: readonly TimelineEvent[]): string[] {
   const shas = new Set([pull.head?.sha].filter(Boolean));
   for (const event of timeline) {
     if (event.event === "committed" && event.sha) shas.add(event.sha);
@@ -36,7 +95,9 @@ function pullHistoryShas(pull, timeline) {
   return [...shas];
 }
 
-async function cancelPendingPullChecks(client, shas, config, output) {
+// Completes the gate and readiness checks still pending on `shas` as
+// cancelled, so an abandoned head does not leave a required check waiting.
+async function cancelPendingPullChecks(client: GitHubApi, shas: readonly string[], config: AutomationConfig, output: CheckRunOutput): Promise<void> {
   const managedChecks = new Set([config.gate.name, config.readiness.name]);
   const pending = [];
   for (const sha of new Set(shas.filter(Boolean))) {
@@ -53,13 +114,14 @@ async function cancelPendingPullChecks(client, shas, config, output) {
   }
 }
 
-function inheritedPriority(issues, config) {
+// The priority label of the linked issues, when they agree on exactly one.
+function inheritedPriority(issues: readonly LinkedIssue[], config: AutomationConfig): string | null {
   const priorities = new Set(issues.flatMap((issue) => issue.labels.nodes.map((label) => label.name))
     .filter((name) => name.startsWith(config.linkedIssues.priorityPrefix)));
-  return priorities.size === 1 ? [...priorities][0] : null;
+  return priorities.size === 1 ? [...priorities][0] ?? null : null;
 }
 
-async function synchronizeOpenPull(client, pull, config, supersededSha) {
+async function synchronizeOpenPull(client: GitHubApi, pull: PullRequest, config: AutomationConfig, supersededSha: string | null | undefined): Promise<void> {
   if (supersededSha && supersededSha !== pull.head.sha) {
     await cancelPendingPullChecks(client, [supersededSha], config, {
       title: "Superseded by a newer pull request head",
@@ -76,16 +138,18 @@ async function synchronizeOpenPull(client, pull, config, supersededSha) {
     if (existingGate?.status === "completed" && existingGate.conclusion === "success") desiredManaged.add(config.gate.passedLabel);
     else if (existingGate?.status !== "completed" || !existingGate) desiredManaged.add(config.gate.runningLabel);
   }
+  // Managed labels are recomputed from scratch; every other label is kept.
   const currentLabels = pull.labels.map((label) => label.name);
   const managed = managedPullLabels(config);
   const preserved = currentLabels.filter((label) => !managed.includes(label));
   const linkedIssues = await getLinkedIssues(client, pull.number);
   const priority = inheritedPriority(linkedIssues, config);
+  // A priority set by a human wins over an inherited one.
   if (priority && !preserved.some((label) => label.startsWith(config.linkedIssues.priorityPrefix))) preserved.push(priority);
   await applyLabels(client, pull.number, currentLabels, [...preserved, ...desiredManaged]);
 
   if (!existingGate) {
-    const body = {
+    const body: CheckRunRequest = {
       name: config.gate.name,
       head_sha: pull.head.sha,
       status: requiredWorkflows.length === 0 ? "completed" : "in_progress",
@@ -100,6 +164,7 @@ async function synchronizeOpenPull(client, pull, config, supersededSha) {
     await client.createCheckRun(body);
   }
 
+  // A head that no longer needs CI resolves an earlier failure comment.
   if (requiredWorkflows.length === 0) {
     const comments = await client.listIssueComments(pull.number);
     const diagnostics = comments.find((comment) => comment.body?.includes(config.gate.commentMarker));
@@ -120,7 +185,7 @@ async function synchronizeOpenPull(client, pull, config, supersededSha) {
   }
 }
 
-async function synchronizeClosedPull(client, pull, config) {
+async function synchronizeClosedPull(client: GitHubApi, pull: PullRequest, config: AutomationConfig): Promise<ClosedPullResult> {
   const state = pull.merged ? "merged" : "closed";
   const timeline = await client.listIssueTimeline(pull.number);
   await cancelPendingPullChecks(client, pullHistoryShas(pull, timeline), config, {
@@ -136,6 +201,7 @@ async function synchronizeClosedPull(client, pull, config) {
   } else {
     await applyLabels(client, pull.number, snapshot, labels);
   }
+  // A linked issue stays waiting while another pull request can still close it.
   for (const issue of await getLinkedIssues(client, pull.number)) {
     const hasAnotherOpenPull = issue.closedByPullRequestsReferences.nodes.some(
       (candidate) => candidate.number !== pull.number && candidate.state === "OPEN",
@@ -153,7 +219,18 @@ async function synchronizeClosedPull(client, pull, config) {
   };
 }
 
-export async function runPrAutomation({ client, event, config }) {
+/**
+ * Runs the `pr-automation` mode.
+ *
+ * @param input.client - API client.
+ * @param input.event - A `pull_request_target` event, or a `workflow_dispatch`
+ *   event with a `pull_request_number` input to recover a closed pull request.
+ * @param input.config - Automation configuration.
+ * @returns The closed-pull result, or the readiness outcome for an open pull request.
+ * @throws Error when the event names no pull request, a manual recovery
+ *   targets an open pull request, or the API fails.
+ */
+export async function runPrAutomation({ client, event, config }: { client: GitHubApi; event: ActionEvent; config: AutomationConfig }): Promise<PrAutomationResult> {
   for (const [name, definition] of Object.entries(config.labels.definitions)) await client.ensureLabel(name, definition);
   const eventPull = event.pull_request;
   const manualNumber = event.inputs?.pull_request_number;
@@ -163,12 +240,9 @@ export async function runPrAutomation({ client, event, config }) {
   }
   const pull = await client.getPull(pullNumber);
   const isManualReconciliation = !eventPull;
+  // Manual dispatch exists to repair closed pull requests whose events were missed.
   if (isManualReconciliation && pull.state !== "closed") throw new Error("manual reconciliation requires a closed pull request");
   if (isManualReconciliation || event.action === "closed") return synchronizeClosedPull(client, pull, config);
   await synchronizeOpenPull(client, pull, config, event.action === "synchronize" ? event.before : null);
-  try {
-    return await updateReadiness(client, pull, config);
-  } catch (error) {
-    return { outcome: "readiness_error", pull: pull.number, error: error.message };
-  }
+  return updateReadinessOrError(client, pull, config);
 }

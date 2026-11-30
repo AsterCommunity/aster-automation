@@ -15,9 +15,11 @@ import {
   requiredEntries,
   validateClippyContract,
   validateClippyContractFile,
-} from "../src/clippy-contract.mjs";
-import { validateConfig } from "../src/config.mjs";
-import { config } from "./fixture-config.mjs";
+} from "../src/clippy-contract.ts";
+import { validateConfig } from "../src/config.ts";
+import { property } from "../src/decode.ts";
+import { config } from "./fixture-config.ts";
+import { defined, item } from "./support.ts";
 
 const contract = validateClippyContract({
   version: 1,
@@ -28,18 +30,18 @@ const contract = validateClippyContract({
   ],
 });
 
-function lock(...versions) {
+function lock(...versions: string[]): string {
   return `version = 4\n\n${versions.map((version) => `[[package]]\nname = "aster_forge_db"\nversion = "${version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`).join("\n")}\n[[package]]\nname = "sea-orm"\nversion = "9.9.9"\n`;
 }
 
-async function workspace({ lockVersions, clippy }) {
+async function workspace({ lockVersions, clippy }: { lockVersions?: string[]; clippy?: string }): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "aster-automation-clippy-"));
   if (lockVersions) await writeFile(join(root, "Cargo.lock"), lock(...lockVersions));
   if (clippy !== undefined) await writeFile(join(root, "clippy.toml"), clippy);
   return root;
 }
 
-async function withWorkspace(options, body) {
+async function withWorkspace(options: Parameters<typeof workspace>[0], body: (root: string) => Promise<void>): Promise<void> {
   const root = await workspace(options);
   try {
     await body(root);
@@ -48,17 +50,17 @@ async function withWorkspace(options, body) {
   }
 }
 
-async function sync(root) {
+async function sync(root: string): Promise<string> {
   const plan = await planClippyContract({ workspace: root, contract });
-  await writeFile(join(root, "clippy.toml"), plan.content);
+  await writeFile(join(root, "clippy.toml"), defined(plan.content));
   return readFile(join(root, "clippy.toml"), "utf8");
 }
 
 test("versions follow semantic precedence including pre-releases", () => {
   const ordered = ["0.1.0-alpha.2", "0.1.0-alpha.10", "0.1.0-beta", "0.1.0-beta.1", "0.1.0", "0.1.1", "1.0.0"];
   for (let index = 1; index < ordered.length; index += 1) {
-    assert.equal(compareVersions(ordered[index - 1], ordered[index]), -1, `${ordered[index - 1]} < ${ordered[index]}`);
-    assert.equal(compareVersions(ordered[index], ordered[index - 1]), 1);
+    assert.equal(compareVersions(item(ordered, index - 1), item(ordered, index)), -1, `${ordered[index - 1]} < ${ordered[index]}`);
+    assert.equal(compareVersions(item(ordered, index), item(ordered, index - 1)), 1);
   }
   assert.equal(compareVersions("0.1.0-alpha.6", "0.1.0-alpha.6+build"), 0);
   assert.throws(() => compareVersions("0.1", "0.1.0"), /invalid version/);
@@ -175,7 +177,7 @@ test("CRLF files keep their line endings", async () => {
 });
 
 test("malformed layouts are rejected instead of producing duplicate keys", async () => {
-  const cases = [
+  const cases: [string, RegExp][] = [
     ["disallowed-methods = [{ path = \"a::b\" }]\n", /multi-line array/],
     ["disallowed-methods = [\n]\ndisallowed-methods = [\n]\n", /more than once/],
     [`disallowed-methods = [\n  ${BEGIN_MARKER}\n]\n`, /unterminated/],
@@ -193,12 +195,12 @@ test("the shipped contract is valid and sorted by introduction", async () => {
   const shipped = await loadClippyContract();
   assert.equal(shipped.crate, "aster_forge_db");
   assert.ok(shipped.entries.length > 0);
-  assert.throws(() => validateClippyContract({ ...shipped, entries: [...shipped.entries, shipped.entries[0]] }), /twice/);
+  assert.throws(() => validateClippyContract({ ...shipped, entries: [...shipped.entries, item(shipped.entries, 0)] }), /twice/);
   assert.throws(() => validateClippyContract({ ...shipped, entries: [{ path: "begin", reason: "x", since: "0.1.0" }] }), /not a Rust path/);
 });
 
 test("configuration accepts an opt-in repository-relative clippy contract path", () => {
-  assert.equal(validateConfig({ ...config, clippyContract: { path: "clippy.toml" } }).clippyContract.path, "clippy.toml");
+  assert.equal(validateConfig({ ...config, clippyContract: { path: "clippy.toml" } }).clippyContract?.path, "clippy.toml");
   assert.throws(() => validateConfig({ ...config, clippyContract: { path: "../x/clippy.toml" } }), /repository-relative/);
   assert.throws(() => validateConfig({ ...config, clippyContract: { path: "/etc/clippy.toml" } }), /repository-relative/);
   assert.throws(() => validateConfig({ ...config, clippyContract: [] }), /must be an object/);
@@ -206,8 +208,8 @@ test("configuration accepts an opt-in repository-relative clippy contract path",
 
 test("the CLI checks and syncs a repository", async () => {
   await withWorkspace({ lockVersions: ["0.1.0-alpha.5"] }, async (root) => {
-    const run = (command) => JSON.parse(execFileSync(process.execPath, ["scripts/clippy-contract.mjs", command, root]).toString());
-    assert.equal(run("check").required, 0);
-    assert.equal(run("sync").outcome, "clippy_contract_unchanged");
+    const run = (command: string): unknown => JSON.parse(execFileSync(process.execPath, ["scripts/clippy-contract.ts", command, root]).toString());
+    assert.equal(property(run("check"), "required"), 0);
+    assert.equal(property(run("sync"), "outcome"), "clippy_contract_unchanged");
   });
 });

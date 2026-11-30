@@ -13,8 +13,7 @@ import {
   parseIncidentState,
   renderDiagnosticsComment,
   renderIncidentBody,
-} from "./test-core.mjs";
-import { config } from "./fixture-config.mjs";
+} from "./test-core.ts";
 
 test("glob matching handles root and nested recursive paths", () => {
   assert.match("Cargo.toml", globToRegex("**/Cargo.toml"));
@@ -205,7 +204,7 @@ test("incident body records verification state for recovery sweeps", () => {
     sha: "deadbeef",
     failedJobs: [{ name: "Tests", steps: [] }],
     verificationStatus: "recovering",
-  }, config);
+  });
   assert.match(body, /Verification status \| recovering/);
   assert.equal(parseIncidentState(body).verificationStatus, "recovering");
 });

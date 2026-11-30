@@ -1,0 +1,105 @@
+/**
+ * Action entry point: reads the inputs and environment the runner provides,
+ * loads the repository configuration and dispatches to one mode. The result
+ * is printed as one JSON line and appended to the job summary.
+ */
+
+import { appendFile, readFile } from "node:fs/promises";
+
+import { runCiDiagnostics } from "./ci-diagnostics.ts";
+import { syncClippyContractPull } from "./clippy-sync.ts";
+import { loadConfig } from "./config.ts";
+import { GitHubClient } from "./github-client.ts";
+import { decodeActionEvent } from "./github-types.ts";
+import { runPrAutomation } from "./pr-automation.ts";
+import { updateReadiness } from "./pr-readiness.ts";
+import { validateRepositoryContract } from "./repository-contract.ts";
+import { reconcileRepository, updateMilestoneDashboard } from "./repository-reconcile.ts";
+
+/** Modes that only read the checkout and need no token or event. */
+const OFFLINE_MODES = ["validate-config", "validate-repository"] as const;
+
+/** Modes that call the GitHub API for the triggering event. */
+const API_MODES = [
+  "pr-automation",
+  "ci-diagnostics",
+  "pr-readiness",
+  "reconcile-repository",
+  "milestone-dashboard",
+  "sync-clippy-contract",
+] as const;
+
+type OfflineMode = typeof OFFLINE_MODES[number];
+type ApiMode = typeof API_MODES[number];
+
+function isOfflineMode(mode: string): mode is OfflineMode {
+  return OFFLINE_MODES.some((candidate) => candidate === mode);
+}
+
+function isApiMode(mode: string): mode is ApiMode {
+  return API_MODES.some((candidate) => candidate === mode);
+}
+
+// The runner exposes `with:` inputs as `INPUT_<NAME>` with the name upper-cased.
+function input(name: string): string {
+  return process.env[`INPUT_${name.toUpperCase()}`] || "";
+}
+
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is required`);
+  return value;
+}
+
+async function runOffline(mode: OfflineMode, config: Awaited<ReturnType<typeof loadConfig>>): Promise<unknown> {
+  switch (mode) {
+    case "validate-config":
+      return { outcome: "validated_config" };
+    case "validate-repository":
+      return validateRepositoryContract({ workspace: requireEnv("GITHUB_WORKSPACE"), config });
+  }
+}
+
+// Every mode other than the offline ones reads the event and needs a token;
+// both are checked before the mode name, as the runner reports them first.
+async function runWithApi(mode: string, config: Awaited<ReturnType<typeof loadConfig>>): Promise<unknown> {
+  const eventSource: unknown = JSON.parse(await readFile(requireEnv("GITHUB_EVENT_PATH"), "utf8"));
+  const event = decodeActionEvent(eventSource, "event");
+  const client = new GitHubClient({
+    token: input("TOKEN"),
+    repository: process.env["GITHUB_REPOSITORY"],
+    apiUrl: process.env["GITHUB_API_URL"],
+  });
+  if (!isApiMode(mode)) throw new Error(`unsupported automation mode: ${mode}`);
+  switch (mode) {
+    case "pr-automation":
+      return runPrAutomation({ client, event, config });
+    case "ci-diagnostics":
+      return runCiDiagnostics({ client, event, config });
+    case "reconcile-repository":
+      return reconcileRepository({ client, config });
+    case "milestone-dashboard":
+      return updateMilestoneDashboard(client, config);
+    case "sync-clippy-contract":
+      return syncClippyContractPull({ client, workspace: requireEnv("GITHUB_WORKSPACE"), config, ref: process.env["GITHUB_REF"] });
+    case "pr-readiness": {
+      const number = Number(event.inputs?.pull_request_number || event.pull_request?.number);
+      if (!Number.isInteger(number) || number <= 0) throw new Error("pr-readiness requires a positive pull_request_number");
+      return updateReadiness(client, { number }, config);
+    }
+  }
+}
+
+const mode = input("MODE");
+const config = await loadConfig({
+  workspace: process.env["GITHUB_WORKSPACE"],
+  configPath: input("CONFIG-PATH") || ".github/aster-automation.json",
+});
+
+const result = isOfflineMode(mode) ? await runOffline(mode, config) : await runWithApi(mode, config);
+
+process.stdout.write(`${JSON.stringify(result)}\n`);
+const summary = process.env["GITHUB_STEP_SUMMARY"];
+if (summary) {
+  await appendFile(summary, `## AsterCommunity Automation\n\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\`\n`);
+}

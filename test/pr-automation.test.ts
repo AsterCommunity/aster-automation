@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { labelState } from "./label-state.mjs";
-import { runPrAutomation } from "./test-pr-automation.mjs";
+import type { GitHubApi } from "../src/github-client.ts";
+import type { CheckRunRequest, CheckRunUpdate, PullRequest } from "../src/github-types.ts";
+import { fakeClient } from "./fake-client.ts";
+import { labelState } from "./label-state.ts";
+import { item } from "./support.ts";
+import { runPrAutomation } from "./test-pr-automation.ts";
 
-function baseClient(overrides = {}) {
-  return {
+function baseClient<O extends Partial<GitHubApi>>(overrides: O) {
+  return fakeClient({
     owner: "AsterCommunity",
     repo: "AsterDrive",
     ensureLabel: async () => {},
@@ -34,10 +38,10 @@ function baseClient(overrides = {}) {
       },
     }),
     ...overrides,
-  };
+  });
 }
 
-function pull(overrides = {}) {
+function pull(overrides: Partial<PullRequest> = {}): PullRequest {
   return {
     number: 12,
     merged: false,
@@ -50,7 +54,7 @@ function pull(overrides = {}) {
 
 test("open PR preserves manual labels, replaces managed labels, and initializes a pending gate", async () => {
   const labels = labelState({ 12: ["Priority: High", "Scope: Storage", "CI: Passed"] });
-  const gates = [];
+  const gates: CheckRunRequest[] = [];
   const client = baseClient({
     getPull: async () => pull({ labels: [{ name: "Priority: High" }, { name: "Scope: Storage" }, { name: "CI: Passed" }] }),
     listPullFiles: async () => [{ filename: "src/webdav/mod.rs" }],
@@ -62,12 +66,12 @@ test("open PR preserves manual labels, replaces managed labels, and initializes 
     event: { action: "opened", pull_request: pull() },
   });
   assert.deepEqual(new Set(labels.final(12)), new Set(["Priority: High", "Rust", "Scope: WebDAV", "Risk: High", "CI: Running"]));
-  assert.equal(gates[0].status, "in_progress");
-  assert.match(gates[0].output.summary, /WebDAV Compatibility: pending/);
+  assert.equal(item(gates, 0).status, "in_progress");
+  assert.match(item(gates, 0).output.summary, /WebDAV Compatibility: pending/);
 });
 
 test("metadata-only PR initializes a successful gate", async () => {
-  const gates = [];
+  const gates: CheckRunRequest[] = [];
   const labels = labelState({ 12: [] });
   const client = baseClient({
     listPullFiles: async () => [{ filename: "README.md" }],
@@ -75,22 +79,22 @@ test("metadata-only PR initializes a successful gate", async () => {
     ...labels,
   });
   await runPrAutomation({ client, event: { action: "opened", pull_request: pull() } });
-  assert.equal(gates[0].status, "completed");
-  assert.equal(gates[0].conclusion, "success");
+  assert.equal(item(gates, 0).status, "completed");
+  assert.equal(item(gates, 0).conclusion, "success");
   assert.ok(labels.final(12).includes("Documentation"));
   assert.ok(!labels.final(12).includes("CI: Running"));
 });
 
 test("metadata-only update resolves an existing stale diagnostics comment", async () => {
-  const updates = [];
+  const updates: { id: number; body: string }[] = [];
   const client = baseClient({
     listPullFiles: async () => [{ filename: "README.md" }],
     listIssueComments: async () => [{ id: 9, body: "<!-- asterdrive-ci-diagnostics -->\nold failure" }],
     updateIssueComment: async (id, body) => updates.push({ id, body }),
   });
   await runPrAutomation({ client, event: { action: "synchronize", pull_request: pull() } });
-  assert.equal(updates[0].id, 9);
-  assert.match(updates[0].body, /No path-filtered CI workflows are required/);
+  assert.equal(item(updates, 0).id, 9);
+  assert.match(item(updates, 0).body, /No path-filtered CI workflows are required/);
 });
 
 test("reopened PR preserves passed CI state from its current gate", async () => {
@@ -169,7 +173,7 @@ test("closed unmerged PR clears its CI lifecycle labels", async () => {
 });
 
 test("closed PR cancels its pending gate and readiness check", async () => {
-  const updates = [];
+  const updates: { id: number; body: CheckRunUpdate }[] = [];
   const client = baseClient({
     getPull: async () => pull({ merged: true }),
     listCheckRuns: async () => [
@@ -200,7 +204,7 @@ test("closed PR cancels its pending gate and readiness check", async () => {
 });
 
 test("closed PR cancels pending gates from every historical head", async () => {
-  const updates = [];
+  const updates: { id: number; body: CheckRunUpdate }[] = [];
   const client = baseClient({
     getPull: async () => pull({ merged: true, head: { sha: "current" } }),
     listIssueTimeline: async () => [
@@ -230,7 +234,7 @@ test("closed PR cancels pending gates from every historical head", async () => {
 });
 
 test("synchronize cancels the gate for the immediately superseded head", async () => {
-  const updates = [];
+  const updates: { id: number; body: CheckRunUpdate }[] = [];
   const client = baseClient({
     listPullFiles: async () => [{ filename: "src/webdav/mod.rs" }],
     listCheckRuns: async (sha) => sha === "previous"
@@ -242,13 +246,13 @@ test("synchronize cancels the gate for the immediately superseded head", async (
     client,
     event: { action: "synchronize", before: "previous", pull_request: pull() },
   });
-  assert.equal(updates[0].id, 88);
-  assert.equal(updates[0].body.conclusion, "cancelled");
-  assert.match(updates[0].body.output.title, /Superseded/);
+  assert.equal(item(updates, 0).id, 88);
+  assert.equal(item(updates, 0).body.conclusion, "cancelled");
+  assert.match(item(updates, 0).body.output.title, /Superseded/);
 });
 
 test("manual reconciliation finalizes a closed PR gate by number", async () => {
-  const updates = [];
+  const updates: { id: number; body: CheckRunUpdate }[] = [];
   const client = baseClient({
     getPull: async (number) => {
       assert.equal(number, 526);
@@ -258,7 +262,7 @@ test("manual reconciliation finalizes a closed PR gate by number", async () => {
     updateCheckRun: async (id, body) => updates.push({ id, body }),
   });
   await runPrAutomation({ client, event: { inputs: { pull_request_number: "526" } } });
-  assert.equal(updates[0].body.conclusion, "cancelled");
+  assert.equal(item(updates, 0).body.conclusion, "cancelled");
 });
 
 test("manual reconciliation rejects an open PR", async () => {
