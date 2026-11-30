@@ -45,6 +45,7 @@ Supported modes:
 - `pr-readiness`
 - `reconcile-repository`
 - `milestone-dashboard`
+- `sync-clippy-contract` — from a scheduled default-branch run, opens or refreshes the `aster-automation/clippy-contract` pull request when the managed `clippy.toml` block is out of date, and closes it once the default branch is in sync
 - `validate-config`
 - `validate-repository` — additionally rejects path patterns in `labels.rules` and `workflows` that match no tracked file, so renamed or deleted directories cannot silently disable labels and CI triggers
 

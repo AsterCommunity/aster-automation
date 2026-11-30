@@ -147,21 +147,15 @@ async function readOptional(path) {
   }
 }
 
-// Computes the expected block for a repository and compares it with the
-// current `clippy.toml`. `content` is the synchronized file text.
-export async function planClippyContract({ workspace, path = "clippy.toml", contract }) {
-  contract ??= await loadClippyContract();
-  const lock = await readOptional(join(workspace, "Cargo.lock"));
-  const versions = lock === undefined ? [] : lockedVersions(lock, contract.crate);
-  const version = versions[0];
-  const entries = requiredEntries(contract, version);
-  const current = await readOptional(join(workspace, path));
+// Returns `current` (a clippy.toml text, or undefined when the file does not
+// exist) with the managed block holding exactly `entries`. Everything outside
+// the block is preserved byte for byte.
+export function renderClippyContent(current, entries) {
   const managed = renderManagedLines(entries);
   const newline = current?.includes("\r\n") ? "\r\n" : "\n";
   const lines = current === undefined ? [] : current.split(/\r?\n/);
   if (lines.at(-1) === "") lines.pop();
   const { arrayStart, begin, end } = locateManagedBlock(lines);
-
   let next;
   if (begin >= 0) {
     next = [...lines.slice(0, begin), ...managed, ...lines.slice(end + 1)];
@@ -172,16 +166,30 @@ export async function planClippyContract({ workspace, path = "clippy.toml", cont
   } else {
     next = [...lines, ...(lines.length > 0 ? [""] : []), "disallowed-methods = [", ...managed, "]"];
   }
-  const content = next.length === 0 ? "" : `${next.join(newline)}${newline}`;
+  if (next.length === 0) return current === undefined ? undefined : "";
+  return `${next.join(newline)}${newline}`;
+}
+
+// Computes the expected file for a repository checkout and compares it with
+// the current one.
+export async function planClippyContract({ workspace, path = "clippy.toml", contract }) {
+  contract ??= await loadClippyContract();
+  const lock = await readOptional(join(workspace, "Cargo.lock"));
+  const versions = lock === undefined ? [] : lockedVersions(lock, contract.crate);
+  const version = versions[0];
+  const entries = requiredEntries(contract, version);
+  const current = await readOptional(join(workspace, path));
+  const content = renderClippyContent(current, entries);
   return {
     crate: contract.crate,
     lockedVersions: versions,
     contractVersion: version,
+    entries,
     required: entries.length,
     path,
     current,
     content,
-    inSync: (current ?? "") === content,
+    inSync: current === content,
   };
 }
 

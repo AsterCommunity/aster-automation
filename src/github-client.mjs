@@ -152,6 +152,44 @@ export class GitHubClient {
     return this.request("PATCH", this.repoPath(`/issues/${number}`), body);
   }
 
+  // Returns null for a 404 instead of throwing.
+  async requestOptional(method, path, body) {
+    try {
+      return await this.request(method, path, body);
+    } catch (error) {
+      if (error.message.includes("(404)")) return null;
+      throw error;
+    }
+  }
+
+  getBranchRef(branch) {
+    return this.requestOptional("GET", this.repoPath(`/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`));
+  }
+
+  createBranchRef(branch, sha) {
+    return this.request("POST", this.repoPath("/git/refs"), { ref: `refs/heads/${branch}`, sha });
+  }
+
+  resetBranchRef(branch, sha) {
+    return this.request("PATCH", this.repoPath(`/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`), { sha, force: true });
+  }
+
+  getFile(path, ref) {
+    return this.requestOptional("GET", this.repoPath(`/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`));
+  }
+
+  putFile(path, body) {
+    return this.request("PUT", this.repoPath(`/contents/${path.split("/").map(encodeURIComponent).join("/")}`), body);
+  }
+
+  createPull(body) {
+    return this.request("POST", this.repoPath("/pulls"), body);
+  }
+
+  updatePull(number, body) {
+    return this.request("PATCH", this.repoPath(`/pulls/${number}`), body);
+  }
+
   async graphql(query, variables) {
     return this.request("POST", "/graphql", { query, variables });
   }

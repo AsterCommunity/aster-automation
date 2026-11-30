@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Shared clippy `disallowed-methods` contract for raw SeaORM transaction, locking and error-inspection entry points. Entries are gated by the AsterForge release that ships their replacement; `validate-repository` checks the managed `clippy.toml` block when `clippyContract` is configured, and `scripts/clippy-contract.mjs sync` updates it.
+- `sync-clippy-contract` mode opens or refreshes a synchronization pull request for an out-of-date managed block, never resets a branch with an open pull request, and closes the pull request once the default branch is in sync.
 
 ### Fixed
 
