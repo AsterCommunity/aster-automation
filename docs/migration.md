@@ -85,7 +85,7 @@ Opt in with:
 "clippyContract": { "path": "clippy.toml" }
 ```
 
-`validate-repository` then rejects a missing or edited managed block. The action never writes to the repository; update the block locally with the pinned revision after upgrading AsterForge or the automation pin:
+`validate-repository` then rejects a missing or edited managed block. The caller's `validate-repository` workflow must also run when `Cargo.lock` or `clippy.toml` change: add both to its `paths` filter, otherwise an AsterForge upgrade or a hand edit never reaches the check. The action never writes to the repository; update the block locally with the pinned revision after upgrading AsterForge or the automation pin:
 
 ```bash
 node scripts/clippy-contract.mjs sync ../AsterProduct
