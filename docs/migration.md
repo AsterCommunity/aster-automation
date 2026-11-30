@@ -95,7 +95,14 @@ The block lives inside the single `disallowed-methods` array, which must be writ
 
 ### Automatic sync pull requests
 
-Add a step to the scheduled reconciliation workflow so drift becomes a pull request instead of a failed check. The App token needs write access to contents and pull requests; the checkout keeps `persist-credentials: false` because every write goes through the API:
+Add a step to the scheduled reconciliation workflow so drift becomes a pull request instead of a failed check. Runs must be serialized: two overlapping runs that both see no open pull request could both reset the branch, discarding fixes a maintainer pushed in between. Keep a workflow-level concurrency group that queues instead of cancelling:
+
+```yaml
+concurrency:
+  group: repository-reconciliation
+  cancel-in-progress: false
+```
+ The App token needs write access to contents and pull requests, and the checkout keeps `persist-credentials: false` because every write goes through the API:
 
 ```yaml
       - id: clippy-token
