@@ -73,7 +73,16 @@
         "milestones": { "$ref": "#/$defs/stringArray" }
       }
     },
-    "diagnosticHints": { "type": "array" }
+    "diagnosticHints": { "type": "array" },
+    "clippyContract": {
+      "type": "object",
+      "description": "Opt-in check that clippy.toml carries the managed disallowed-methods block for the locked aster_forge_db version",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/nonEmptyString" }
+      }
+    }
   },
   "$defs": {
     "nonEmptyString": { "type": "string", "minLength": 1 },

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "crate": "aster_forge_db",
+  "entries": [
+    { "path": "sea_orm::TransactionTrait::begin", "reason": "use aster_forge_db::transaction::{with_transaction, with_effects, begin}", "since": "0.1.0-alpha.6" },
+    { "path": "sea_orm::TransactionTrait::begin_with_config", "reason": "use aster_forge_db::transaction::{with_read_snapshot, begin_read_snapshot}", "since": "0.1.0-alpha.6" },
+    { "path": "sea_orm::TransactionTrait::begin_with_options", "reason": "use aster_forge_db::transaction::{with_transaction, with_read_snapshot}", "since": "0.1.0-alpha.6" },
+    { "path": "sea_orm::TransactionTrait::transaction", "reason": "use aster_forge_db::transaction::{with_transaction, with_effects}", "since": "0.1.0-alpha.6" },
+    { "path": "sea_orm::TransactionTrait::transaction_with_config", "reason": "use aster_forge_db::transaction::{with_transaction, with_read_snapshot}", "since": "0.1.0-alpha.6" },
+    { "path": "sea_orm::TransactionSession::commit", "reason": "use aster_forge_db::transaction::commit, which reports an unknown commit outcome", "since": "0.1.0-alpha.6" },
+    { "path": "sea_orm::DatabaseTransaction::commit", "reason": "use aster_forge_db::transaction::commit, which reports an unknown commit outcome", "since": "0.1.0-alpha.6" },
+    { "path": "sea_orm::QuerySelect::lock_exclusive", "reason": "use aster_forge_db::lock::LockingSelect, which adapts to SQLite", "since": "0.1.0-alpha.6" },
+    { "path": "sea_orm::DbErr::sql_err", "reason": "use aster_forge_db::database_error_kind", "since": "0.1.0-alpha.6" }
+  ]
+}

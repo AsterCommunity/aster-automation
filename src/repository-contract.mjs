@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
 import { deadPathPatterns } from "./automation-core.mjs";
+import { validateClippyContractFile } from "./clippy-contract.mjs";
 
 function workflowName(source) {
   return source.match(/^name:\s*(.+)$/m)?.[1]?.trim();
@@ -61,5 +62,8 @@ export async function validateRepositoryContract({ workspace, config }) {
     const detail = dead.map(({ pattern, owners }) => `${pattern} (${owners.join(", ")})`).join("; ");
     throw new Error(`automation paths match no tracked files: ${detail}`);
   }
-  return { outcome: "validated_repository_contract", workflowCount: workflows.length, automationPin: [...pins][0], mutableActionPins, deadPathPatterns: dead.length };
+  const clippy = config.clippyContract
+    ? await validateClippyContractFile({ workspace, path: config.clippyContract.path })
+    : null;
+  return { outcome: "validated_repository_contract", workflowCount: workflows.length, automationPin: [...pins][0], mutableActionPins, deadPathPatterns: dead.length, clippyContract: clippy };
 }

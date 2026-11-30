@@ -79,3 +79,19 @@ test("repository contract reports path patterns that match no tracked file", asy
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("repository contract enforces the opt-in clippy contract", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    writeFileSync(join(workspace, "Cargo.lock"), "version = 4\n\n[[package]]\nname = \"aster_forge_db\"\nversion = \"99.0.0\"\n");
+    const enforced = { ...minimal, clippyContract: { path: "clippy.toml" } };
+    await assert.rejects(validateRepositoryContract({ workspace, config: enforced }), /clippy\.toml managed disallowed-methods block is out of sync/);
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).clippyContract, null);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
