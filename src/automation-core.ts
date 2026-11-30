@@ -13,11 +13,11 @@ import type { WorkflowStep } from "./github-types.ts";
 export interface NormalizedJob {
   name: string;
   /** `queued`, `in_progress` or `completed`. */
-  status?: string | undefined;
+  status?: string | null | undefined;
   /** Set once the job is completed, for example `success` or `failure`. */
   conclusion?: string | null | undefined;
-  /** Link to the job log. */
-  htmlUrl?: string | undefined;
+  /** Link to the job log; renderers fall back to the run link when it is missing. */
+  htmlUrl?: string | null | undefined;
   steps?: readonly WorkflowStep[] | null | undefined;
 }
 
@@ -31,7 +31,7 @@ export type JobOutcome = Pick<NormalizedJob, "status" | "conclusion">;
  */
 export interface WorkflowRunSummary<J extends JobOutcome = NormalizedJob> {
   workflowName: string;
-  status?: string | undefined;
+  status?: string | null | undefined;
   conclusion?: string | null | undefined;
   /** Start of the run; the latest run of a workflow wins. */
   startedAt?: string | undefined;

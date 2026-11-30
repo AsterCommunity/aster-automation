@@ -14,7 +14,7 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 
-import { arrayOf, field, isUnknownArray, optionalField, property } from "./decode.ts";
+import { arrayOf, field, isUnknownArray, optionalField } from "./decode.ts";
 import type { Decoder } from "./decode.ts";
 
 // Bounds the memory a hostile or accidental configuration can use.
@@ -93,9 +93,12 @@ function pathRule(value: unknown, path: string) {
 
 function labelDefinition(value: unknown, name: string) {
   requireString(name, "labels.definitions key");
-  // The color is matched after string coercion, so its type stays unknown.
-  if (!/^[0-9A-Fa-f]{6}$/.test(String(property(value, "color") || ""))) throw new Error(`label ${name} must have a six-digit color`);
-  field(value, "color", `labels.definitions.${name}.color`, (color: unknown) => color);
+  // GitHub requires the color as a string, so a value that only stringifies
+  // to six hex digits (such as the number 123456) is rejected.
+  field(value, "color", `labels.definitions.${name}.color`, (color: unknown): string => {
+    if (typeof color !== "string" || !/^[0-9A-Fa-f]{6}$/.test(color)) throw new Error(`label ${name} must have a six-digit color`);
+    return color;
+  });
   field(value, "description", `labels.definitions.${name}.description`, requireString);
   return value;
 }

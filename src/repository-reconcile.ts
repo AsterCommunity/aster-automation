@@ -15,7 +15,7 @@ import type { AutomationConfig } from "./config.ts";
 import { arrayOf, field, nullable, number, optionalField, property, requireObject, string } from "./decode.ts";
 import type { GitHubApi } from "./github-client.ts";
 import type { Issue, Milestone, OpenPull } from "./github-types.ts";
-import { applyLabels, labelName } from "./labels.ts";
+import { applyLabels, labelNames } from "./labels.ts";
 import { updateReadinessOrError } from "./pr-readiness.ts";
 import type { ReadinessOutcome } from "./pr-readiness.ts";
 
@@ -89,6 +89,8 @@ function decodePullState(value: unknown, path: string) {
   return value;
 }
 
+// A null connection fails the decode instead of reading as "no closing pull
+// request", which would remove the wait label from an issue still in progress.
 function decodeClosingPulls(value: unknown, path: string) {
   requireObject(value, path);
   field(value, "closedByPullRequestsReferences", `${path}.closedByPullRequestsReferences`, (references: unknown, referencesPath: string) => {
@@ -135,7 +137,7 @@ export async function reconcileTrackingIssues(client: GitHubApi, pulls: readonly
     const pullNumbers = trackedBy.get(number) || [];
     const issue = await client.getIssue(number);
     if (issue.pull_request || issue.state !== "open") continue;
-    const labels = (issue.labels ?? []).map(labelName);
+    const labels = labelNames(issue.labels);
     const response = decodeIssuePulls(await client.graphql(issuePullsQuery(), { owner: client.owner, repo: client.repo, number }));
     const nativeOpen = (response.issue?.closedByPullRequestsReferences.nodes || [])
       .filter((pull) => pull.state === "OPEN")
@@ -162,7 +164,7 @@ function renderDashboard(milestones: readonly Milestone[], issues: readonly Issu
     const open = scoped.filter((issue) => issue.state === "open");
     const groups = new Map<string, Issue[]>();
     for (const issue of open) {
-      const labels = (issue.labels ?? []).map(labelName);
+      const labels = labelNames(issue.labels);
       const status = labels.find((label) => label.startsWith(config.linkedIssues.statusPrefix)) || "Status: Unclassified";
       const group = groups.get(status) ?? [];
       group.push(issue);

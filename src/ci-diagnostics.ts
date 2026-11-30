@@ -36,9 +36,9 @@ import type { GateState, IncidentState, NormalizedJob, WorkflowResult, WorkflowR
 import type { AutomationConfig } from "./config.ts";
 import { isHttpError } from "./github-client.ts";
 import type { GitHubApi } from "./github-client.ts";
-import { checkRunUpdate } from "./github-types.ts";
-import type { ActionEvent, CheckRunRequest, Issue, IssueWithBody, PullReference, PullRequest, WorkflowJob, WorkflowRun } from "./github-types.ts";
-import { applyLabels, labelName } from "./labels.ts";
+import { checkRunUpdate, hasWorkflowName } from "./github-types.ts";
+import type { ActionEvent, CheckRunRequest, Issue, IssueWithBody, NamedWorkflowRun, PullReference, PullRequest, WorkflowJob } from "./github-types.ts";
+import { applyLabels, labelNames } from "./labels.ts";
 import { updateReadinessOrError } from "./pr-readiness.ts";
 import type { ReadinessOutcome } from "./pr-readiness.ts";
 
@@ -106,7 +106,8 @@ async function collectWorkflowRuns(client: CiClient, sha: string, expectedNames:
     const runId = Number(match[1]);
     if (workflowRuns.has(runId)) continue;
     const run = await client.getWorkflowRun(runId);
-    if (!expectedNames.includes(run.name) || run.head_sha !== sha) continue;
+    // A run without a workflow name cannot be one of the expected workflows.
+    if (!hasWorkflowName(run) || !expectedNames.includes(run.name) || run.head_sha !== sha) continue;
     const jobs = (await client.listWorkflowRunJobs(runId))
       // A workflow may host the gate job itself; it must not gate on itself.
       .filter((job) => job.name !== config.gate.name)
@@ -242,7 +243,7 @@ async function incidentState(client: CiClient, body: string): Promise<IncidentSt
 }
 
 // Counts a failed run attempt toward its fingerprinted incident.
-async function updateIncidentOnFailure(client: CiClient, run: WorkflowRun, jobs: readonly NormalizedJob[], config: AutomationConfig): Promise<void> {
+async function updateIncidentOnFailure(client: CiClient, run: NamedWorkflowRun, jobs: readonly NormalizedJob[], config: AutomationConfig): Promise<void> {
   const failedJobs = jobs.filter((job) => isOneOf(job.conclusion, FAILED_CONCLUSIONS));
   // A run can fail without a failed job (for example a workflow syntax error
   // or a required approval); it still gets an incident.
@@ -279,7 +280,7 @@ async function updateIncidentOnFailure(client: CiClient, run: WorkflowRun, jobs:
     // The label goes first: once the ledger records this run, a retry stops
     // early and would never add it.
     if (occurrences >= config.incidents.flakyOccurrences) {
-      const snapshot = (existing.labels || []).map(labelName);
+      const snapshot = labelNames(existing.labels);
       await applyLabels(client, existing.number, snapshot, [...snapshot, config.incidents.flakyLabel]);
     }
     await client.updateIssue(existing.number, { body });
@@ -323,7 +324,7 @@ async function updateIncidentOnFailure(client: CiClient, run: WorkflowRun, jobs:
 
 // Counts a successful run attempt toward the recovery of every open incident
 // of its workflow and branch, closing those that reach the success streak.
-async function updateIncidentOnSuccess(client: CiClient, run: WorkflowRun, config: AutomationConfig): Promise<void> {
+async function updateIncidentOnSuccess(client: CiClient, run: NamedWorkflowRun, config: AutomationConfig): Promise<void> {
   const issues = await client.listOpenIssues([config.incidents.failureLabel]);
   const matching = issues.filter((issue): issue is IssueWithBody => !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
   for (const issue of matching) {
@@ -408,16 +409,19 @@ export async function runCiDiagnostics({ client, event, config }: { client: CiCl
   // therefore sweeps all completed default-branch runs of the configured
   // workflows for its SHA; the event that displaced another still runs and
   // covers it. Failure and success handling are idempotent per run.
-  const names = new Set([...config.workflows.map((workflow) => workflow.name), run.name]);
+  // Incidents are identified by workflow name, so runs without one (the
+  // source run included) are not swept.
+  const names = new Set(config.workflows.map((workflow) => workflow.name));
+  if (hasWorkflowName(run)) names.add(run.name);
   // Keyed by id and attempt: the listing returns each run's latest attempt,
   // while the event may describe an earlier one; both are processed.
-  const runs = new Map<string, WorkflowRun>();
+  const runs = new Map<string, NamedWorkflowRun>();
   for (const sibling of await client.listWorkflowRunsForSha(run.head_sha)) {
-    if (!names.has(sibling.name) || sibling.status !== "completed" || sibling.event === "pull_request") continue;
+    if (!hasWorkflowName(sibling) || !names.has(sibling.name) || sibling.status !== "completed" || sibling.event === "pull_request") continue;
     if (sibling.event !== "schedule" && sibling.head_branch !== repositoryDefaultBranch) continue;
     runs.set(runKey(sibling), sibling);
   }
-  if (!runs.has(runKey(run))) runs.set(runKey(run), run);
+  if (hasWorkflowName(run) && !runs.has(runKey(run))) runs.set(runKey(run), run);
   const swept: string[] = [];
   for (const candidate of [...runs.values()].sort((left, right) => compareRunPoints(runPoint(left), runPoint(right)))) {
     if (isOneOf(candidate.conclusion, FAILED_CONCLUSIONS)) {

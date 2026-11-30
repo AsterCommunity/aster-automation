@@ -26,11 +26,15 @@ export interface LabelChanges {
 }
 
 /**
- * The name of an issue label, which the API returns either as a label object
- * or as a plain name.
+ * The names of issue labels, which the API returns either as label objects or
+ * as plain names. A label object without a name cannot be added or removed by
+ * name, so it is left out.
  */
-export function labelName(label: IssueLabel): string {
-  return typeof label === "string" ? label : label.name;
+export function labelNames(labels: readonly IssueLabel[] | undefined): string[] {
+  return (labels ?? []).flatMap((label) => {
+    if (typeof label === "string") return [label];
+    return label.name === undefined ? [] : [label.name];
+  });
 }
 
 /**

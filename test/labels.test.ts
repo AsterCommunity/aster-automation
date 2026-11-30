@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { applyLabels } from "../src/labels.ts";
+import { applyLabels, labelNames } from "../src/labels.ts";
 import { labelState } from "./label-state.ts";
 
 test("only labels that differ from the snapshot are written", async () => {
@@ -23,4 +23,9 @@ test("labels that make an issue discoverable are removed last", async () => {
   const client = { addIssueLabels: async () => {}, removeIssueLabel: async (_number: number, name: string) => removed.push(name) };
   await applyLabels(client, 7, ["Awaiting PR", "Status: In Progress"], [], { removeLast: ["Awaiting PR"] });
   assert.deepEqual(removed, ["Status: In Progress", "Awaiting PR"]);
+});
+
+test("issue label names skip label objects without a name", () => {
+  assert.deepEqual(labelNames(["Bug", { name: "CI: Failure" }, {}]), ["Bug", "CI: Failure"]);
+  assert.deepEqual(labelNames(undefined), []);
 });

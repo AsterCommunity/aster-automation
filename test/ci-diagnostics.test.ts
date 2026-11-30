@@ -894,3 +894,40 @@ test("the flaky label is added before the late failure is recorded", async () =>
   await runCiDiagnostics({ client, event: eventFor({ ...failingRun(90, 1, "2026-11-30T01:00:00Z"), pull_requests: [] }) });
   assert.deepEqual(calls, ["label:CI: Flaky", "body"]);
 });
+
+test("a failed job without a log link points at the run instead of printing null", async () => {
+  const comments: { number: number; body: string }[] = [];
+  let checkListCalls = 0;
+  const client = requiredMethods({
+    getPull: async () => ({ number: 12, state: "open", head: { sha: "abc123" }, labels: [] }),
+    listPullFiles: async () => [{ filename: "src/lib.rs" }],
+    listCheckRuns: async () => {
+      checkListCalls += 1;
+      if (checkListCalls === 1) return [{ id: 10, name: "Rust CI", details_url: "https://github.com/AsterCommunity/AsterDrive/actions/runs/100/job/1" }];
+      return [{ id: 99, name: "PR Gate", status: "in_progress", conclusion: null }];
+    },
+    getWorkflowRun: async () => ({ id: 100, name: "Rust CI", head_sha: "abc123", status: "completed", conclusion: "failure", html_url: "https://example.test/runs/100" }),
+    listWorkflowRunJobs: async () => [{ name: "Tests", status: "completed", conclusion: "failure", html_url: null, steps: [] }],
+    updateCheckRun: async () => {},
+    createIssueComment: async (number, body) => comments.push({ number, body }),
+  });
+  await runCiDiagnostics({ client, event: eventFor() });
+  assert.match(item(comments, 0).body, /\(https:\/\/example\.test\/runs\/100\)/);
+  assert.doesNotMatch(item(comments, 0).body, /null/);
+});
+
+test("default-branch runs without a workflow name are never swept", async () => {
+  const created: IssueRequest[] = [];
+  const unnamed = { ...failingRun(90), name: null };
+  const client = requiredMethods({
+    listWorkflowRunsForSha: async () => [unnamed],
+    listIssues: async () => [],
+    listOpenIssues: async () => [],
+    createIssue: async (body) => created.push(body),
+  });
+  const sibling = await runCiDiagnostics({ client, event: eventFor({ ...failingRun(95), conclusion: "success", pull_requests: [] }) });
+  assert.deepEqual("sweptRuns" in sibling ? sibling.sweptRuns : undefined, ["95.1"]);
+  const source = await runCiDiagnostics({ client, event: eventFor({ ...unnamed, pull_requests: [] }) });
+  assert.deepEqual("sweptRuns" in source ? source.sweptRuns : undefined, []);
+  assert.equal(created.length, 0);
+});

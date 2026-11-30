@@ -111,6 +111,9 @@ function decodeReadinessPull(value: unknown, path: string) {
   optionalField(value, "isDraft", `${path}.isDraft`, unknownValue);
   optionalField(value, "mergeable", `${path}.mergeable`, nullable(string));
   optionalField(value, "reviewDecision", `${path}.reviewDecision`, nullable(string));
+  // GraphQL may return a null connection or null nodes when data is not
+  // accessible. Readiness never treats missing reviews as "no reviews": the
+  // decode fails and the caller reports a readiness error, as before.
   field(value, "reviews", `${path}.reviews`, decodeReviews);
   // Checked page by page inside the thread scan, where a malformed page
   // withholds success instead of failing readiness.

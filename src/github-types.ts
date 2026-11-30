@@ -35,13 +35,20 @@ export function decodeLabel(value: unknown, path: string) {
 /** A label object as returned on pull requests and issues. */
 export type Label = ReturnType<typeof decodeLabel>;
 
+function decodeIssueLabelObject(value: unknown, path: string) {
+  requireObject(value, path);
+  // The issue label schema does not require a name.
+  optionalField(value, "name", `${path}.name`, string);
+  return value;
+}
+
 /**
  * Decodes an issue label, which the REST API may return as a plain name.
  *
- * @throws Error when the label is neither a string nor a named label object.
+ * @throws Error when the label is neither a string nor a label object.
  */
-export function decodeIssueLabel(value: unknown, path: string): string | Label {
-  return typeof value === "string" ? value : decodeLabel(value, path);
+export function decodeIssueLabel(value: unknown, path: string) {
+  return typeof value === "string" ? value : decodeIssueLabelObject(value, path);
 }
 
 /** An issue label: a label object, or a plain label name. */
@@ -249,7 +256,8 @@ export function decodeWorkflowJob(value: unknown, path: string) {
   field(value, "name", `${path}.name`, string);
   optionalField(value, "status", `${path}.status`, string);
   optionalField(value, "conclusion", `${path}.conclusion`, nullable(string));
-  optionalField(value, "html_url", `${path}.html_url`, string);
+  // Nullable in the REST contract.
+  optionalField(value, "html_url", `${path}.html_url`, nullable(string));
   optionalField(value, "steps", `${path}.steps`, nullable(arrayOf(decodeWorkflowStep)));
   return value;
 }
@@ -278,11 +286,13 @@ function decodeHeadRepository(value: unknown, path: string) {
 export function decodeWorkflowRun(value: unknown, path: string) {
   requireObject(value, path);
   field(value, "id", `${path}.id`, number);
-  // Workflow name; incidents and gates match workflows by name.
-  field(value, "name", `${path}.name`, string);
+  // Workflow name; incidents and gates match workflows by name. Nullable in
+  // the REST contract: a run without a name never matches a workflow.
+  optionalField(value, "name", `${path}.name`, nullable(string));
   // Triggering event, for example `push`, `pull_request` or `schedule`.
   optionalField(value, "event", `${path}.event`, string);
-  optionalField(value, "status", `${path}.status`, string);
+  // Nullable in the REST contract.
+  optionalField(value, "status", `${path}.status`, nullable(string));
   optionalField(value, "conclusion", `${path}.conclusion`, nullable(string));
   field(value, "head_sha", `${path}.head_sha`, string);
   // Null for some runs (for example after the branch was deleted).
@@ -302,6 +312,14 @@ export function decodeWorkflowRun(value: unknown, path: string) {
 
 /** A workflow run attempt. */
 export type WorkflowRun = ReturnType<typeof decodeWorkflowRun>;
+
+/** A workflow run attempt whose workflow name is known. */
+export type NamedWorkflowRun = WorkflowRun & { name: string };
+
+/** Whether a run has a workflow name to match configured workflows and incidents by. */
+export function hasWorkflowName(run: WorkflowRun): run is NamedWorkflowRun {
+  return typeof run.name === "string";
+}
 
 /**
  * Decodes a repository.
@@ -397,8 +415,8 @@ export function decodeActionEvent(value: unknown, path: string) {
   optionalField(value, "action", `${path}.action`, string);
   // Previous head sha of a `synchronize` event.
   optionalField(value, "before", `${path}.before`, string);
-  // `workflow_dispatch` inputs.
-  optionalField(value, "inputs", `${path}.inputs`, decodeEventInputs);
+  // `workflow_dispatch` inputs; null when the workflow declares none.
+  optionalField(value, "inputs", `${path}.inputs`, nullable(decodeEventInputs));
   optionalField(value, "pull_request", `${path}.pull_request`, decodePullReference);
   optionalField(value, "repository", `${path}.repository`, decodeRepository);
   optionalField(value, "workflow_run", `${path}.workflow_run`, decodeWorkflowRun);
@@ -418,9 +436,9 @@ export interface CheckRunOutput {
 export interface CheckRunRequest {
   name: string;
   head_sha: string;
-  // `in_progress` or `completed`.
+  /** `in_progress` or `completed`. */
   status: string;
-  // Required when `status` is `completed`.
+  /** Required when `status` is `completed`. */
   conclusion?: string;
   output: CheckRunOutput;
 }
@@ -439,8 +457,8 @@ export function checkRunUpdate(body: CheckRunRequest): CheckRunUpdate {
 
 /** Label attributes used when a managed label has to be created. */
 export interface LabelDefinitionRequest {
-  // Six hex digits without `#`; see `labelDefinition` in config.ts for the accepted values.
-  color: unknown;
+  /** Six hex digits without `#`. */
+  color: string;
   description: string;
 }
 
@@ -448,20 +466,20 @@ export interface LabelDefinitionRequest {
 export interface IssueRequest {
   title?: string;
   body?: string;
-  // Replaces the whole label list; only sent when the issue is (re)written as a whole.
+  /** Replaces the whole label list; only sent when the issue is (re)written as a whole. */
   labels?: string[];
   state?: "open" | "closed";
-  // Undefined leaves the reason to GitHub.
+  /** Undefined leaves the reason to GitHub. */
   state_reason?: "completed" | "reopened" | undefined;
 }
 
 /** Body of a contents create or update request. */
 export interface PutFileRequest {
   message: string;
-  // Base64-encoded file content.
+  /** Base64-encoded file content. */
   content: string;
   branch: string;
-  // Blob sha of the file being replaced; omitted when creating it.
+  /** Blob sha of the file being replaced; omitted when creating it. */
   sha?: string;
 }
 

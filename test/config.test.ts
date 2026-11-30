@@ -28,3 +28,12 @@ test("configuration requires managed label definitions and unique workflow names
     /workflow names must be unique/,
   );
 });
+
+test("label colors must be six-digit hex strings, not values that stringify to one", () => {
+  const withColor = (color: unknown) => ({
+    ...config,
+    labels: { ...config.labels, definitions: { ...config.labels.definitions, Extra: { color, description: "extra" } } },
+  });
+  assert.throws(() => validateConfig(withColor(123456)), /label Extra must have a six-digit color/);
+  assert.equal(validateConfig(withColor("123456")).labels.definitions["Extra"]?.color, "123456");
+});

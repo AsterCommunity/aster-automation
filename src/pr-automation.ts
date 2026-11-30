@@ -63,6 +63,8 @@ function decodePullState(value: unknown, path: string) {
   return value;
 }
 
+// Null GraphQL connections or nodes fail the decode instead of reading as "no
+// linked issue", which could release an issue another pull request still holds.
 function decodeLinkedIssue(value: unknown, path: string) {
   requireObject(value, path);
   field(value, "number", `${path}.number`, number);
