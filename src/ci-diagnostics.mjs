@@ -4,11 +4,14 @@ import {
   gateConclusion,
   incidentFingerprint,
   incidentMarker,
+  compareRunKeys,
   incidentMatchesWorkflow,
   isInfrastructureFailure,
   parseIncidentState,
   renderDiagnosticsComment,
   renderIncidentBody,
+  runKey,
+  withIncidentLedger,
 } from "./automation-core.mjs";
 import { applyLabels } from "./labels.mjs";
 import { updateReadiness } from "./pr-readiness.mjs";
@@ -132,8 +135,12 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
   const issues = await client.listIssues("all", [config.incidents.failureLabel]);
   const relatedIssues = issues.filter((issue) => issue.state === "open" && !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
   const existing = reusableIncident(issues, marker);
-  if (existing?.body?.includes(`[open run](${run.html_url})`)) return;
-  const state = existing ? parseIncidentState(existing.body) : { occurrences: 0, recoveryStreak: 0 };
+  const state = existing ? parseIncidentState(existing.body) : { occurrences: 0, recoveryStreak: 0, ledger: [] };
+  const key = runKey(run);
+  // A failure is counted once, whatever order sweeps and redeliveries visit
+  // it in; an already counted run changes nothing, including other incidents.
+  if (state.ledger.includes(`f:${key}`)) return;
+  if (state.ledger.length === 0 && existing?.body?.includes(`[open run](${run.html_url})`)) return;
   const body = renderIncidentBody({
     fingerprint,
     workflowName: run.name,
@@ -144,6 +151,7 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
     occurrences: state.occurrences + 1,
     recoveryStreak: 0,
     verificationStatus: "awaiting_verification",
+    ledger: [...state.ledger, `f:${key}`],
   }, config);
   const labels = [config.incidents.failureLabel];
   if (isInfrastructureFailure(failedJobs)) labels.push(config.incidents.infrastructureLabel);
@@ -168,8 +176,11 @@ async function updateIncidentOnSuccess(client, run, config) {
   const matching = issues.filter((issue) => !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
   for (const issue of matching) {
     const state = parseIncidentState(issue.body);
-    // Redeliveries, sweeps and late older runs must not count twice.
-    if (run.id <= Math.max(state.failureRunId, state.lastRecoveryRunId)) continue;
+    const key = runKey(run);
+    // Count each success once, and only when it ran after the newest counted
+    // failure; a successful rerun of the failing run counts.
+    if (state.ledger.includes(`s:${key}`)) continue;
+    if (state.latestFailure && compareRunKeys(key, state.latestFailure) <= 0) continue;
     const nextStreak = state.recoveryStreak + 1;
     let body = issue.body.replace(
       recoveryPattern(config),
@@ -181,11 +192,7 @@ async function updateIncidentOnSuccess(client, run, config) {
     } else {
       body = body.replace("| Recovery streak |", `| Verification status | ${recovered ? "recovered" : "recovering"} |\n| Recovery streak |`);
     }
-    if (/\| Last recovery run \| \d+ \|/.test(body)) {
-      body = body.replace(/\| Last recovery run \| \d+ \|/, `| Last recovery run | ${run.id} |`);
-    } else {
-      body = body.replace(/(\| Recovery streak \| [^\n]*\n)/, `$1| Last recovery run | ${run.id} |\n`);
-    }
+    body = withIncidentLedger(body, [...state.ledger, `s:${key}`]);
     await client.updateIssue(issue.number, {
       body,
       state: recovered ? "closed" : "open",

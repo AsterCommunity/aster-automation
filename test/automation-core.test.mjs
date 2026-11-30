@@ -190,8 +190,8 @@ test("incident state and fingerprint are stable across failed job ordering", () 
     occurrences: 3,
     recoveryStreak: 1,
     verificationStatus: "awaiting_verification",
-    failureRunId: 0,
-    lastRecoveryRunId: 0,
+    ledger: [],
+    latestFailure: undefined,
   });
 });
 

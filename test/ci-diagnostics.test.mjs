@@ -528,7 +528,7 @@ test("incident closes only after two consecutive successes", async () => {
   const success = (id) => eventFor({ id, event: "push", head_branch: "master", conclusion: "success", pull_requests: [] });
   await runCiDiagnostics({ client, event: success(101) });
   assert.match(issue.body, /Recovery streak \| 1 \/ 2/);
-  assert.match(issue.body, /Last recovery run \| 101/);
+  assert.match(issue.body, /aster-automation-ledger: s:101\.1 -->/);
   assert.equal(updates.at(-1).state, "open");
   // A redelivery of the same success does not count again.
   await runCiDiagnostics({ client, event: success(101) });
@@ -598,4 +598,60 @@ test("a dropped default-branch event is recovered by the next event for the same
   assert.deepEqual(result.sweptRuns, [90, 95]);
   assert.equal(created.length, 1);
   assert.match(created[0].body, /actions\/runs\/90/);
+});
+
+function failingRun(id, attempt = 1) {
+  return {
+    id,
+    run_attempt: attempt,
+    name: "Rust CI",
+    event: "push",
+    status: "completed",
+    conclusion: "failure",
+    head_branch: "master",
+    head_sha: "abc123",
+    html_url: `https://example.test/actions/runs/${id}`,
+  };
+}
+
+// An in-memory incident tracker shared by repeated diagnostics events.
+function incidentTracker(siblings) {
+  const issues = [];
+  const client = requiredMethods({
+    listWorkflowRunsForSha: async () => siblings(),
+    listWorkflowRunJobs: async () => [{ name: "Tests", status: "completed", conclusion: "failure", html_url: "https://example.test/job", steps: [] }],
+    listIssues: async () => issues.map((issue) => ({ ...issue })),
+    listOpenIssues: async () => issues.filter((issue) => issue.state === "open").map((issue) => ({ ...issue })),
+    createIssue: async (body) => issues.push({ number: issues.length + 1, state: "open", ...body }),
+    updateIssue: async (number, patch) => Object.assign(issues.find((issue) => issue.number === number), patch),
+  });
+  return { client, issues };
+}
+
+test("repeated sweeps count each failure once, including an older run that completes late", async () => {
+  let siblings = [failingRun(100), failingRun(110)];
+  const { client, issues } = incidentTracker(() => siblings);
+  const event = (id) => eventFor({ ...failingRun(id), pull_requests: [] });
+  await runCiDiagnostics({ client, event: event(110) });
+  await runCiDiagnostics({ client, event: event(110) });
+  await runCiDiagnostics({ client, event: event(100) });
+  assert.equal(issues.length, 1);
+  assert.match(issues[0].body, /\| Occurrences \| 2 \|/);
+  assert.ok(!issues[0].labels.includes("CI: Flaky"));
+  // Run 90 started earlier but completes after 100 and 110 were counted.
+  siblings = [failingRun(90), ...siblings];
+  await runCiDiagnostics({ client, event: event(90) });
+  assert.match(issues[0].body, /\| Occurrences \| 3 \|/);
+});
+
+test("a successful rerun of the failing run counts toward recovery", async () => {
+  const { client, issues } = incidentTracker(() => []);
+  await runCiDiagnostics({ client, event: eventFor({ ...failingRun(500), pull_requests: [] }) });
+  const success = (id, attempt) => eventFor({ ...failingRun(id, attempt), conclusion: "success", pull_requests: [] });
+  await runCiDiagnostics({ client, event: success(500, 2) });
+  assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/);
+  await runCiDiagnostics({ client, event: success(500, 2) });
+  assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/);
+  await runCiDiagnostics({ client, event: success(501, 1) });
+  assert.equal(issues[0].state, "closed");
 });

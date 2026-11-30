@@ -144,21 +144,50 @@ export function incidentMarker(fingerprint, config) {
   return `<!-- ${config.gate.incidentMarkerPrefix}:${fingerprint} -->`;
 }
 
-export function renderIncidentBody({ fingerprint, workflowName, branch, runUrl, sha, failedJobs, occurrences = 1, recoveryStreak = 0, verificationStatus = "awaiting_verification" }, config) {
+// Runs already counted toward an incident, as `f:<id>.<attempt>` (failures)
+// and `s:<id>.<attempt>` (successes). Sweeps and redeliveries revisit runs in
+// any order, so counting is decided by membership, not by a watermark: an
+// older run that completes late is still new. A rerun keeps its run id and
+// increments the attempt, so the attempt is part of the identity.
+const LEDGER_PATTERN = /<!-- aster-automation-ledger: ([^>]*) -->/;
+const LEDGER_ENTRY = /^[fs]:\d+\.\d+$/;
+const LEDGER_LIMIT = 50;
+
+export function runKey(run) {
+  return `${run.id}.${run.run_attempt || 1}`;
+}
+
+export function compareRunKeys(left, right) {
+  const [leftId, leftAttempt] = left.split(".").map(Number);
+  const [rightId, rightAttempt] = right.split(".").map(Number);
+  return leftId - rightId || leftAttempt - rightAttempt;
+}
+
+export function withIncidentLedger(body, entries) {
+  const comment = `<!-- aster-automation-ledger: ${entries.slice(-LEDGER_LIMIT).join(",")} -->`;
+  return LEDGER_PATTERN.test(body) ? body.replace(LEDGER_PATTERN, comment) : `${body}\n${comment}`;
+}
+
+export function renderIncidentBody({ fingerprint, workflowName, branch, runUrl, sha, failedJobs, occurrences = 1, recoveryStreak = 0, verificationStatus = "awaiting_verification", ledger = [] }, config) {
   const target = config.incidents.recoverySuccesses;
   const rows = failedJobs.map((job) => `| ${escapeMarkdownCell(job.name)} | ${escapeMarkdownCell(failedStep(job))} | [logs](${job.htmlUrl || runUrl}) |`);
-  return `${incidentMarker(fingerprint, config)}\n## CI failure\n\n| Field | Value |\n| --- | --- |\n| Workflow | ${escapeMarkdownCell(workflowName)} |\n| Branch | \`${escapeMarkdownCell(branch)}\` |\n| Commit | \`${escapeMarkdownCell(sha)}\` |\n| Latest run | [open run](${runUrl}) |\n| Occurrences | ${occurrences} |\n| Recovery streak | ${recoveryStreak} / ${target} |\n| Verification status | ${escapeMarkdownCell(verificationStatus)} |\n\n### Failed jobs\n\n| Job | Failed step | Details |\n| --- | --- | --- |\n${rows.join("\n")}\n\nThis issue is updated by trusted automation and closes after ${target} consecutive successful runs of the same workflow and branch.`;
+  const rendered = `${incidentMarker(fingerprint, config)}\n## CI failure\n\n| Field | Value |\n| --- | --- |\n| Workflow | ${escapeMarkdownCell(workflowName)} |\n| Branch | \`${escapeMarkdownCell(branch)}\` |\n| Commit | \`${escapeMarkdownCell(sha)}\` |\n| Latest run | [open run](${runUrl}) |\n| Occurrences | ${occurrences} |\n| Recovery streak | ${recoveryStreak} / ${target} |\n| Verification status | ${escapeMarkdownCell(verificationStatus)} |\n\n### Failed jobs\n\n| Job | Failed step | Details |\n| --- | --- | --- |\n${rows.join("\n")}\n\nThis issue is updated by trusted automation and closes after ${target} consecutive successful runs of the same workflow and branch.`;
+  return ledger.length > 0 ? withIncidentLedger(rendered, ledger) : rendered;
 }
 
 export function parseIncidentState(body) {
   const occurrences = Number(body.match(/\| Occurrences \| (\d+) \|/)?.[1] || 0);
   const recoveryStreak = Number(body.match(/\| Recovery streak \| (\d+) \/ \d+ \|/)?.[1] || 0);
   const verificationStatus = body.match(/\| Verification status \| ([^|]+) \|/)?.[1]?.trim() || "awaiting_verification";
-  // The failing run and the last success counted toward recovery; a success at
-  // or before either one is not counted again.
-  const failureRunId = Number(body.match(/\| Latest run \| \[open run\]\([^)]*\/runs\/(\d+)/)?.[1] || 0);
-  const lastRecoveryRunId = Number(body.match(/\| Last recovery run \| (\d+) \|/)?.[1] || 0);
-  return { occurrences, recoveryStreak, verificationStatus, failureRunId, lastRecoveryRunId };
+  const ledger = (LEDGER_PATTERN.exec(body)?.[1] || "").split(",").filter((entry) => LEDGER_ENTRY.test(entry));
+  // The newest counted failure; incidents written before the ledger existed
+  // fall back to their latest run link (attempt 1).
+  const failures = ledger.filter((entry) => entry.startsWith("f:")).map((entry) => entry.slice(2));
+  const legacyFailure = body.match(/\| Latest run \| \[open run\]\([^)]*\/runs\/(\d+)/)?.[1];
+  const latestFailure = failures.length > 0
+    ? failures.reduce((newest, key) => (compareRunKeys(key, newest) > 0 ? key : newest))
+    : legacyFailure ? `${legacyFailure}.1` : undefined;
+  return { occurrences, recoveryStreak, verificationStatus, ledger, latestFailure };
 }
 
 export function isInfrastructureFailure(failedJobs) {
