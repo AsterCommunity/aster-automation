@@ -1,6 +1,7 @@
 import { escapeMarkdownCell } from "./automation-core.mjs";
 import { reconcilePullDiagnostics } from "./ci-diagnostics.mjs";
 import { updateReadiness } from "./pr-readiness.mjs";
+import { applyLabels } from "./labels.mjs";
 
 export function trackingIssueNumbers(body, config) {
   const regex = new RegExp(config.linkedIssues.trackingPattern, "gim");
@@ -51,7 +52,7 @@ export async function reconcileTrackingIssues(client, pulls, config) {
     } else {
       next = next.filter((label) => ![config.linkedIssues.waitLabel, config.linkedIssues.inProgressLabel].includes(label));
     }
-    if (JSON.stringify([...labels].sort()) !== JSON.stringify([...next].sort())) await client.setIssueLabels(number, next);
+    await applyLabels(client, number, labels, next, { removeLast: [config.linkedIssues.waitLabel] });
     results.push({ issue: number, trackingPulls: pullNumbers, nativePulls: nativeOpen, hasOpenPull });
   }
   return results;

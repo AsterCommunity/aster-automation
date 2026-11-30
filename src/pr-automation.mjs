@@ -1,4 +1,5 @@
 import { expectedWorkflows, labelsForFiles } from "./automation-core.mjs";
+import { applyLabels } from "./labels.mjs";
 import { managedPullLabels } from "./config.mjs";
 import { updateReadiness } from "./pr-readiness.mjs";
 
@@ -81,7 +82,7 @@ async function synchronizeOpenPull(client, pull, config, supersededSha) {
   const linkedIssues = await getLinkedIssues(client, pull.number);
   const priority = inheritedPriority(linkedIssues, config);
   if (priority && !preserved.some((label) => label.startsWith(config.linkedIssues.priorityPrefix))) preserved.push(priority);
-  await client.setIssueLabels(pull.number, [...preserved, ...desiredManaged]);
+  await applyLabels(client, pull.number, currentLabels, [...preserved, ...desiredManaged]);
 
   if (!existingGate) {
     const body = {
@@ -115,7 +116,7 @@ async function synchronizeOpenPull(client, pull, config, supersededSha) {
     const next = labels.filter((label) => label !== config.linkedIssues.readyLabel);
     if (!next.includes(config.linkedIssues.waitLabel)) next.push(config.linkedIssues.waitLabel);
     if (!next.some((label) => label.startsWith(config.linkedIssues.statusPrefix))) next.push(config.linkedIssues.inProgressLabel);
-    await client.setIssueLabels(issue.number, next);
+    await applyLabels(client, issue.number, labels, next);
   }
 }
 
@@ -126,23 +127,23 @@ async function synchronizeClosedPull(client, pull, config) {
     title: `Pull request ${state} before CI completed`,
     summary: `The pull request was ${state} before all required CI workflows reached a terminal state.`,
   });
-  const labels = pull.labels.map((label) => label.name)
-    .filter((label) => ![config.gate.runningLabel, config.gate.passedLabel].includes(label));
+  const snapshot = pull.labels.map((label) => label.name);
+  const labels = snapshot.filter((label) => ![config.gate.runningLabel, config.gate.passedLabel].includes(label));
   if (pull.merged) {
     const mergedLabels = labels.filter((label) => !config.linkedIssues.mergedPullLabelsToRemove.includes(label));
     if (!mergedLabels.includes(config.linkedIssues.mergedLabel)) mergedLabels.push(config.linkedIssues.mergedLabel);
-    await client.setIssueLabels(pull.number, mergedLabels);
-  } else if (labels.length !== pull.labels.length) {
-    await client.setIssueLabels(pull.number, labels);
+    await applyLabels(client, pull.number, snapshot, mergedLabels);
+  } else {
+    await applyLabels(client, pull.number, snapshot, labels);
   }
   for (const issue of await getLinkedIssues(client, pull.number)) {
     const hasAnotherOpenPull = issue.closedByPullRequestsReferences.nodes.some(
       (candidate) => candidate.number !== pull.number && candidate.state === "OPEN",
     );
     if (hasAnotherOpenPull) continue;
-    const next = issue.labels.nodes.map((label) => label.name)
-      .filter((label) => ![config.linkedIssues.waitLabel, config.linkedIssues.inProgressLabel].includes(label));
-    await client.setIssueLabels(issue.number, next);
+    const current = issue.labels.nodes.map((label) => label.name);
+    const next = current.filter((label) => ![config.linkedIssues.waitLabel, config.linkedIssues.inProgressLabel].includes(label));
+    await applyLabels(client, issue.number, current, next, { removeLast: [config.linkedIssues.waitLabel] });
   }
   return {
     outcome: "reconciled_closed_pull",

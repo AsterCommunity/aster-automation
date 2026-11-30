@@ -70,12 +70,13 @@ export class GitHubClient {
     return this.request("GET", this.repoPath(`/issues/${number}`));
   }
 
-  async setIssueLabels(number, labels) {
-    return this.request("PUT", this.repoPath(`/issues/${number}/labels`), { labels: [...new Set(labels)].sort() });
-  }
-
   addIssueLabels(number, labels) {
     return this.request("POST", this.repoPath(`/issues/${number}/labels`), { labels });
+  }
+
+  // A label that is already absent is not an error.
+  removeIssueLabel(number, label) {
+    return this.requestOptional("DELETE", this.repoPath(`/issues/${number}/labels/${encodeURIComponent(label)}`));
   }
 
   listIssueComments(number) {
@@ -104,6 +105,20 @@ export class GitHubClient {
 
   listWorkflowRunJobs(runId) {
     return this.paginate(this.repoPath(`/actions/runs/${runId}/jobs`), "jobs");
+  }
+
+  listWorkflowRunsForSha(sha) {
+    return this.paginate(this.repoPath(`/actions/runs?head_sha=${encodeURIComponent(sha)}`), "workflow_runs");
+  }
+
+  // One attempt of a run; `getWorkflowRun` describes the latest attempt.
+  getWorkflowRunAttempt(runId, attempt) {
+    return this.request("GET", this.repoPath(`/actions/runs/${runId}/attempts/${attempt}`));
+  }
+
+  // Jobs of one attempt; `listWorkflowRunJobs` returns the latest attempt's.
+  listWorkflowRunAttemptJobs(runId, attempt) {
+    return this.paginate(this.repoPath(`/actions/runs/${runId}/attempts/${attempt}/jobs`), "jobs");
   }
 
   listPullsForCommit(sha) {

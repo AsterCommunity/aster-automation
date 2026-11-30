@@ -4,12 +4,22 @@ import {
   gateConclusion,
   incidentFingerprint,
   incidentMarker,
+  compareRunPoints,
   incidentMatchesWorkflow,
   isInfrastructureFailure,
   parseIncidentState,
   renderDiagnosticsComment,
+  ledgerHasSeen,
+  ledgerHasSeenFailure,
+  newestRunPoint,
+  parseIncidentLedger,
+  recordInLedger,
   renderIncidentBody,
+  runKey,
+  runPoint,
+  withIncidentLedger,
 } from "./automation-core.mjs";
+import { applyLabels } from "./labels.mjs";
 import { updateReadiness } from "./pr-readiness.mjs";
 
 function normalizeJob(job) {
@@ -85,11 +95,12 @@ export async function reconcilePullDiagnostics(client, pull, config) {
   const workflows = classifyCheckRuns(await collectWorkflowRuns(client, sha, expected, config), expected);
   const gateState = gateConclusion(workflows);
   await upsertGate(client, sha, workflows, config);
-  const labels = current.labels.map((label) => label.name)
-    .filter((label) => ![config.gate.runningLabel, config.gate.passedLabel].includes(label));
+  const snapshot = current.labels.map((label) => label.name);
+  const labels = snapshot.filter((label) => ![config.gate.runningLabel, config.gate.passedLabel].includes(label));
   if (gateState.status === "in_progress") labels.push(config.gate.runningLabel);
   if (expected.length > 0 && gateState.conclusion === "success") labels.push(config.gate.passedLabel);
-  await client.setIssueLabels(current.number, labels);
+  // Only the gate labels change; labels PR automation manages are untouched.
+  await applyLabels(client, current.number, snapshot, labels);
   const comments = await client.listIssueComments(pull.number);
   const existing = comments.find((comment) => comment.body?.includes(config.gate.commentMarker));
   const body = renderDiagnosticsComment({ sha, workflows }, config);
@@ -116,6 +127,34 @@ function reusableIncident(issues, marker) {
   return candidates.length > 0 ? candidates.reduce(newestIssue) : null;
 }
 
+// Parses an incident and resolves the completion time of a legacy failure,
+// which the issue body never recorded. A run that can no longer be read keeps
+// an unknown time and is ordered by id and attempt.
+async function incidentState(client, body) {
+  const state = parseIncidentState(body);
+  if (state.legacyFailureId === undefined) return state;
+  // The run's latest attempt may be a rerun that finished later; use the
+  // newest attempt that failed. Only a missing run (404) leaves the time
+  // unknown; any other error propagates so the event is retried instead of
+  // recording `?` permanently.
+  let time = null;
+  try {
+    const latest = await client.getWorkflowRun(state.legacyFailureId);
+    for (let attempt = latest.run_attempt || 1; attempt >= 1; attempt -= 1) {
+      const run = attempt === (latest.run_attempt || 1) ? latest : await client.getWorkflowRunAttempt(state.legacyFailureId, attempt);
+      if (["failure", "timed_out", "action_required"].includes(run.conclusion)) {
+        time = runPoint(run).time;
+        break;
+      }
+    }
+  } catch (error) {
+    if (!error.message.includes("(404)")) throw error;
+  }
+  const entries = state.ledger.entries.map((entry) => (entry.time === null && entry.kind === "f" ? { ...entry, time } : entry));
+  const ledger = { ...state.ledger, entries };
+  return { ...state, ledger, latestFailure: newestRunPoint(entries.filter((entry) => entry.kind === "f")) };
+}
+
 async function updateIncidentOnFailure(client, run, jobs, config) {
   const failedJobs = jobs.filter((job) => ["failure", "timed_out", "action_required"].includes(job.conclusion));
   if (failedJobs.length === 0) failedJobs.push({
@@ -130,8 +169,33 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
   const issues = await client.listIssues("all", [config.incidents.failureLabel]);
   const relatedIssues = issues.filter((issue) => issue.state === "open" && !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
   const existing = reusableIncident(issues, marker);
-  if (existing?.body?.includes(`[open run](${run.html_url})`)) return;
-  const state = existing ? parseIncidentState(existing.body) : { occurrences: 0, recoveryStreak: 0 };
+  const state = existing
+    ? await incidentState(client, existing.body)
+    : { occurrences: 0, recoveryStreak: 0, ledger: { floor: -1, entries: [] } };
+  const point = runPoint(run);
+  // A failure is counted once, whatever order sweeps and redeliveries visit
+  // it in; an already counted run changes nothing, including other incidents.
+  if (ledgerHasSeenFailure(state.ledger, point)) return;
+  const ledger = recordInLedger(state.ledger, "f", point);
+  const newest = newestRunPoint(state.ledger.entries);
+  if (existing && newest && compareRunPoints(point, newest) < 0) {
+    // A failure that completed before runs already counted (it arrived late)
+    // is a real occurrence, but it must not reset recovery, reopen the
+    // incident or replace its latest run.
+    const occurrences = state.occurrences + 1;
+    const body = withIncidentLedger(
+      existing.body.replace(/\| Occurrences \| \d+ \|/, `| Occurrences | ${occurrences} |`),
+      ledger,
+    );
+    // The label goes first: once the ledger records this run, a retry stops
+    // early and would never add it.
+    if (occurrences >= config.incidents.flakyOccurrences) {
+      const snapshot = (existing.labels || []).map((label) => label.name ?? label);
+      await applyLabels(client, existing.number, snapshot, [...snapshot, config.incidents.flakyLabel]);
+    }
+    await client.updateIssue(existing.number, { body });
+    return;
+  }
   const body = renderIncidentBody({
     fingerprint,
     workflowName: run.name,
@@ -142,12 +206,17 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
     occurrences: state.occurrences + 1,
     recoveryStreak: 0,
     verificationStatus: "awaiting_verification",
+    ledger,
   }, config);
   const labels = [config.incidents.failureLabel];
   if (isInfrastructureFailure(failedJobs)) labels.push(config.incidents.infrastructureLabel);
   if (state.occurrences + 1 >= config.incidents.flakyOccurrences) labels.push(config.incidents.flakyLabel);
   for (const issue of relatedIssues) {
     if (issue.number === existing?.number) continue;
+    // A failure that completed before runs this incident already counted does
+    // not reset its recovery.
+    const relatedNewest = newestRunPoint(parseIncidentLedger(issue.body)?.entries || []);
+    if (relatedNewest && compareRunPoints(point, relatedNewest) < 0) continue;
     const resetBody = issue.body.replace(recoveryPattern(config), `| Recovery streak | 0 / ${config.incidents.recoverySuccesses} |`);
     if (resetBody !== issue.body) await client.updateIssue(issue.number, { body: resetBody });
   }
@@ -165,7 +234,12 @@ async function updateIncidentOnSuccess(client, run, config) {
   const issues = await client.listOpenIssues([config.incidents.failureLabel]);
   const matching = issues.filter((issue) => !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
   for (const issue of matching) {
-    const state = parseIncidentState(issue.body);
+    const state = await incidentState(client, issue.body);
+    const point = runPoint(run);
+    // Count each success once, and only when it completed after the newest
+    // counted failure; a successful rerun of the failing run counts.
+    if (ledgerHasSeen(state.ledger, point)) continue;
+    if (state.latestFailure && compareRunPoints(point, state.latestFailure) <= 0) continue;
     const nextStreak = state.recoveryStreak + 1;
     let body = issue.body.replace(
       recoveryPattern(config),
@@ -177,6 +251,7 @@ async function updateIncidentOnSuccess(client, run, config) {
     } else {
       body = body.replace("| Recovery streak |", `| Verification status | ${recovered ? "recovered" : "recovering"} |\n| Recovery streak |`);
     }
+    body = withIncidentLedger(body, recordInLedger(state.ledger, "s", point));
     await client.updateIssue(issue.number, {
       body,
       state: recovered ? "closed" : "open",
@@ -227,8 +302,34 @@ export async function runCiDiagnostics({ client, event, config }) {
       headBranch: run.head_branch,
     };
   }
-  const jobs = (await client.listWorkflowRunJobs(run.id)).map(normalizeJob);
-  if (["failure", "timed_out", "action_required"].includes(run.conclusion)) await updateIncidentOnFailure(client, run, jobs, config);
-  else if (run.conclusion === "success") await updateIncidentOnSuccess(client, run, config);
-  return { outcome: "reconciled_default_branch_incident", sourceRun: run.id, conclusion: run.conclusion };
+  // Callers serialize diagnostics per head SHA, and GitHub keeps at most one
+  // pending run per concurrency group: an event can be dropped. Every event
+  // therefore sweeps all completed default-branch runs of the configured
+  // workflows for its SHA; the event that displaced another still runs and
+  // covers it. Failure and success handling are idempotent per run.
+  const names = new Set([...config.workflows.map((workflow) => workflow.name), run.name]);
+  // Keyed by id and attempt: the listing returns each run's latest attempt,
+  // while the event may describe an earlier one; both are processed.
+  const runs = new Map();
+  for (const sibling of await client.listWorkflowRunsForSha(run.head_sha)) {
+    if (!names.has(sibling.name) || sibling.status !== "completed" || sibling.event === "pull_request") continue;
+    if (sibling.event !== "schedule" && sibling.head_branch !== repositoryDefaultBranch) continue;
+    runs.set(runKey(sibling), sibling);
+  }
+  if (!runs.has(runKey(run))) runs.set(runKey(run), run);
+  const swept = [];
+  for (const candidate of [...runs.values()].sort((left, right) => compareRunPoints(runPoint(left), runPoint(right)))) {
+    if (["failure", "timed_out", "action_required"].includes(candidate.conclusion)) {
+      // The failed jobs of this attempt, not of a later rerun, define the
+      // incident fingerprint.
+      const jobs = (await client.listWorkflowRunAttemptJobs(candidate.id, candidate.run_attempt || 1)).map(normalizeJob);
+      await updateIncidentOnFailure(client, candidate, jobs, config);
+    } else if (candidate.conclusion === "success") {
+      await updateIncidentOnSuccess(client, candidate, config);
+    } else {
+      continue;
+    }
+    swept.push(runKey(candidate));
+  }
+  return { outcome: "reconciled_default_branch_incident", sourceRun: run.id, conclusion: run.conclusion, sweptRuns: swept };
 }

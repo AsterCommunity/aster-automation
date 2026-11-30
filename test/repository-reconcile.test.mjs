@@ -3,13 +3,14 @@ import test from "node:test";
 
 import { reconcileTrackingIssues, trackingIssueNumbers, updateMilestoneDashboard } from "../src/repository-reconcile.mjs";
 import { config } from "./fixture-config.mjs";
+import { labelState } from "./label-state.mjs";
 
 test("tracking issue syntax is strict and deduplicated", () => {
   assert.deepEqual(trackingIssueNumbers("Tracking-Issue: #519\nTracking-Issue: #519\nRelated to #20", config), [519]);
 });
 
 test("tracking lifecycle removes temporary labels only after every PR relationship closes", async () => {
-  const writes = [];
+  const labels = labelState({ 519: ["Wait For PR", "Status: In Progress"] });
   const issue = { number: 519, state: "open", labels: [{ name: "Wait For PR" }, { name: "Status: In Progress" }] };
   const client = {
     owner: "AsterCommunity",
@@ -17,11 +18,11 @@ test("tracking lifecycle removes temporary labels only after every PR relationsh
     listOpenIssues: async () => [issue],
     getIssue: async () => issue,
     graphql: async () => ({ data: { repository: { issue: { closedByPullRequestsReferences: { nodes: [] } } } } }),
-    setIssueLabels: async (number, labels) => writes.push({ number, labels }),
+    ...labels,
   };
   const results = await reconcileTrackingIssues(client, [], config);
   assert.equal(results[0].hasOpenPull, false);
-  assert.deepEqual(writes, [{ number: 519, labels: [] }]);
+  assert.deepEqual(labels.final(519), []);
 });
 
 test("milestone dashboard is updated in place", async () => {

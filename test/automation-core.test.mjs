@@ -186,7 +186,14 @@ test("incident state and fingerprint are stable across failed job ordering", () 
     occurrences: 3,
     recoveryStreak: 1,
   });
-  assert.deepEqual(parseIncidentState(body), { occurrences: 3, recoveryStreak: 1, verificationStatus: "awaiting_verification" });
+  assert.deepEqual(parseIncidentState(body), {
+    occurrences: 3,
+    recoveryStreak: 1,
+    verificationStatus: "awaiting_verification",
+    ledger: { floor: -1, entries: [] },
+    latestFailure: undefined,
+    legacyFailureId: undefined,
+  });
 });
 
 test("incident body records verification state for recovery sweeps", () => {
