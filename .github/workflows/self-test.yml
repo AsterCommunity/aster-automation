@@ -1,0 +1,57 @@
+name: Self-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: self-test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Runs before setup-node on purpose: the action must start on the
+      # runner's bundled node24, which executes the TypeScript entry point
+      # without a build step.
+      - name: Run the action from the checkout
+        uses: ./
+        with:
+          mode: validate-config
+          config-path: examples/asterdrive.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Type-check and test
+        run: npm ci && npm run validate
+
+  # validate-repository reads the workflows and tracked files of
+  # GITHUB_WORKSPACE, which a step cannot override. The action is therefore
+  # checked out into a subdirectory, and the committed fixture repository is
+  # laid out as its own git repository at the workspace root, so `git ls-files`
+  # sees only the fixture's files.
+  validate-repository:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          path: action
+      - name: Lay out the fixture repository as the workspace
+        run: |
+          cp -R action/test/fixtures/repository/. .
+          git init -q
+          git add .github src
+      - name: Run the action from the checkout against the fixture
+        uses: ./action
+        with:
+          mode: validate-repository

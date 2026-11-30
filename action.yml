@@ -16,7 +16,7 @@ inputs:
 
 runs:
   using: node24
-  main: src/action.mjs
+  main: src/action.ts
 
 branding:
   icon: check-circle

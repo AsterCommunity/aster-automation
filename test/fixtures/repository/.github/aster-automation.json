@@ -1,0 +1,61 @@
+{
+  "$schema": "../../../../schema.json",
+  "version": 1,
+  "gate": {
+    "name": "PR Gate",
+    "commentMarker": "<!-- fixture-ci-diagnostics -->",
+    "incidentMarkerPrefix": "fixture-ci-incident",
+    "runningLabel": "CI: Running",
+    "passedLabel": "CI: Passed"
+  },
+  "readiness": {
+    "name": "PR Readiness",
+    "commentMarker": "<!-- fixture-pr-readiness -->",
+    "requiredChecks": [],
+    "requireResolvedThreads": true,
+    "requireApproval": false,
+    "highRiskLabel": "Risk: High"
+  },
+  "labels": {
+    "definitions": {
+      "Source": { "color": "1D76DB", "description": "Changes the fixture source" },
+      "CI: Running": { "color": "FBCA04", "description": "Required CI is running" },
+      "CI: Passed": { "color": "0E8A16", "description": "Required CI passed" },
+      "CI: Failure": { "color": "D73A4A", "description": "Tracks a CI failure" },
+      "CI: Infrastructure": { "color": "5319E7", "description": "CI failure from infrastructure" },
+      "CI: Flaky": { "color": "D4C5F9", "description": "The same CI failure recurred" }
+    },
+    "rules": [
+      { "label": "Source", "paths": ["src/**"] }
+    ],
+    "applicability": {
+      "Source": ["pull_request"]
+    }
+  },
+  "workflows": [
+    { "name": "Build", "paths": ["src/**", ".github/workflows/build.yml"] }
+  ],
+  "linkedIssues": {
+    "priorityPrefix": "Priority: ",
+    "statusPrefix": "Status: ",
+    "waitLabel": "Wait For PR",
+    "readyLabel": "Status: Ready",
+    "inProgressLabel": "Status: In Progress",
+    "mergedLabel": "Merged",
+    "mergedPullLabelsToRemove": ["CI: Running"],
+    "trackingPattern": "^Tracking-Issue:\\s*#(\\d+)\\s*$"
+  },
+  "incidents": {
+    "failureLabel": "CI: Failure",
+    "infrastructureLabel": "CI: Infrastructure",
+    "recoverySuccesses": 2,
+    "flakyLabel": "CI: Flaky",
+    "flakyOccurrences": 2
+  },
+  "dashboard": {
+    "marker": "<!-- fixture-dashboard -->",
+    "title": "Fixture release dashboard",
+    "milestones": []
+  },
+  "diagnosticHints": []
+}

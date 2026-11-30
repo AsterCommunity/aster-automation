@@ -15,7 +15,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - Scheduled open-PR reconciliation that repairs missed events, fork routing gaps, stale labels, readiness reports, and tracking-issue lifecycle.
 - Deterministic milestone release-readiness dashboards and repository workflow/pin contract validation.
 - Superseded-head cleanup and closed pull request recovery that terminate abandoned pending gates across the full PR history.
-- Configuration validation without dependencies or generated bundles.
+- Configuration validation without runtime dependencies or generated bundles.
 - A shared clippy `disallowed-methods` contract that keeps raw SeaORM transaction, locking and error-inspection entry points behind their AsterForge replacements, gated by the locked `aster_forge_db` version.
 
 ## Trust boundary
@@ -49,17 +49,27 @@ Supported modes:
 - `validate-config`
 - `validate-repository` — additionally rejects path patterns in `labels.rules` and `workflows` that match no tracked file, so renamed or deleted directories cannot silently disable labels and CI triggers
 
-- `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the `aster_forge_db` version in `Cargo.lock`; run `node scripts/clippy-contract.mjs sync <repository>` from the pinned revision to update it
+- `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the `aster_forge_db` version in `Cargo.lock`; run `node scripts/clippy-contract.ts sync <repository>` from the pinned revision to update it
 
 See [migration](docs/migration.md) and [GitHub App identity](docs/github-app.md) for the complete workflow shape.
 
 ## Development
 
-Requires Node.js 24 or newer and has no runtime dependencies.
+The action is written in TypeScript and has no build step: the runner's `node24` executes `src/action.ts` directly by stripping types, so the commit a repository pins is exactly the code that runs. Nothing generated is committed, there is no bundle or `dist/`, and `package.json` has no runtime `dependencies`.
+
+- `src/` holds the action, `scripts/` the maintainer CLI and `test/` the `node --test` suite, all as `.ts`.
+- Only erasable TypeScript is allowed (no `enum`, `namespace`, parameter properties or decorators), and relative imports use the `.ts` extension. `tsconfig.json` enforces both with `erasableSyntaxOnly` and `allowImportingTsExtensions`.
+- Untrusted JSON (configuration, event payloads, GitHub API responses, the clippy contract) enters as `unknown` and is narrowed by the decoders in `src/decode.ts`, `src/config.ts` and `src/github-types.ts`; the types are derived from those checks.
+- `typescript` and `@types/node` are development dependencies used only for type checking.
+
+Requires Node.js 24 or newer.
 
 ```bash
-npm run validate
+npm ci
+npm run validate   # tsc --noEmit, then node --test test/*.test.ts
 ```
+
+The `Self-test` workflow runs the action from the checkout (`uses: ./`) on a GitHub-hosted runner in `validate-config` mode, and in `validate-repository` mode against the fixture repository in `test/fixtures/repository`, then runs the same validation.
 
 ## Versioning
 
