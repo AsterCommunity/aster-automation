@@ -4,13 +4,16 @@ import {
   gateConclusion,
   incidentFingerprint,
   incidentMarker,
-  compareRunKeys,
+  compareRunPoints,
   incidentMatchesWorkflow,
   isInfrastructureFailure,
   parseIncidentState,
   renderDiagnosticsComment,
+  ledgerHasSeen,
+  recordInLedger,
   renderIncidentBody,
   runKey,
+  runPoint,
   withIncidentLedger,
 } from "./automation-core.mjs";
 import { applyLabels } from "./labels.mjs";
@@ -135,12 +138,13 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
   const issues = await client.listIssues("all", [config.incidents.failureLabel]);
   const relatedIssues = issues.filter((issue) => issue.state === "open" && !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
   const existing = reusableIncident(issues, marker);
-  const state = existing ? parseIncidentState(existing.body) : { occurrences: 0, recoveryStreak: 0, ledger: [] };
-  const key = runKey(run);
+  const state = existing
+    ? parseIncidentState(existing.body)
+    : { occurrences: 0, recoveryStreak: 0, ledger: { floor: -1, entries: [] } };
+  const point = runPoint(run);
   // A failure is counted once, whatever order sweeps and redeliveries visit
   // it in; an already counted run changes nothing, including other incidents.
-  if (state.ledger.includes(`f:${key}`)) return;
-  if (state.ledger.length === 0 && existing?.body?.includes(`[open run](${run.html_url})`)) return;
+  if (ledgerHasSeen(state.ledger, point)) return;
   const body = renderIncidentBody({
     fingerprint,
     workflowName: run.name,
@@ -151,7 +155,7 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
     occurrences: state.occurrences + 1,
     recoveryStreak: 0,
     verificationStatus: "awaiting_verification",
-    ledger: [...state.ledger, `f:${key}`],
+    ledger: recordInLedger(state.ledger, "f", point),
   }, config);
   const labels = [config.incidents.failureLabel];
   if (isInfrastructureFailure(failedJobs)) labels.push(config.incidents.infrastructureLabel);
@@ -176,11 +180,11 @@ async function updateIncidentOnSuccess(client, run, config) {
   const matching = issues.filter((issue) => !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
   for (const issue of matching) {
     const state = parseIncidentState(issue.body);
-    const key = runKey(run);
-    // Count each success once, and only when it ran after the newest counted
-    // failure; a successful rerun of the failing run counts.
-    if (state.ledger.includes(`s:${key}`)) continue;
-    if (state.latestFailure && compareRunKeys(key, state.latestFailure) <= 0) continue;
+    const point = runPoint(run);
+    // Count each success once, and only when it completed after the newest
+    // counted failure; a successful rerun of the failing run counts.
+    if (ledgerHasSeen(state.ledger, point)) continue;
+    if (state.latestFailure && compareRunPoints(point, state.latestFailure) <= 0) continue;
     const nextStreak = state.recoveryStreak + 1;
     let body = issue.body.replace(
       recoveryPattern(config),
@@ -192,7 +196,7 @@ async function updateIncidentOnSuccess(client, run, config) {
     } else {
       body = body.replace("| Recovery streak |", `| Verification status | ${recovered ? "recovered" : "recovering"} |\n| Recovery streak |`);
     }
-    body = withIncidentLedger(body, [...state.ledger, `s:${key}`]);
+    body = withIncidentLedger(body, recordInLedger(state.ledger, "s", point));
     await client.updateIssue(issue.number, {
       body,
       state: recovered ? "closed" : "open",
@@ -249,15 +253,17 @@ export async function runCiDiagnostics({ client, event, config }) {
   // workflows for its SHA; the event that displaced another still runs and
   // covers it. Failure and success handling are idempotent per run.
   const names = new Set([...config.workflows.map((workflow) => workflow.name), run.name]);
+  // Keyed by id and attempt: the listing returns each run's latest attempt,
+  // while the event may describe an earlier one; both are processed.
   const runs = new Map();
   for (const sibling of await client.listWorkflowRunsForSha(run.head_sha)) {
     if (!names.has(sibling.name) || sibling.status !== "completed" || sibling.event === "pull_request") continue;
     if (sibling.event !== "schedule" && sibling.head_branch !== repositoryDefaultBranch) continue;
-    runs.set(sibling.id, sibling);
+    runs.set(runKey(sibling), sibling);
   }
-  runs.set(run.id, run);
+  if (!runs.has(runKey(run))) runs.set(runKey(run), run);
   const swept = [];
-  for (const candidate of [...runs.values()].sort((left, right) => left.id - right.id)) {
+  for (const candidate of [...runs.values()].sort((left, right) => compareRunPoints(runPoint(left), runPoint(right)))) {
     if (["failure", "timed_out", "action_required"].includes(candidate.conclusion)) {
       const jobs = (await client.listWorkflowRunJobs(candidate.id)).map(normalizeJob);
       await updateIncidentOnFailure(client, candidate, jobs, config);
@@ -266,7 +272,7 @@ export async function runCiDiagnostics({ client, event, config }) {
     } else {
       continue;
     }
-    swept.push(candidate.id);
+    swept.push(runKey(candidate));
   }
   return { outcome: "reconciled_default_branch_incident", sourceRun: run.id, conclusion: run.conclusion, sweptRuns: swept };
 }

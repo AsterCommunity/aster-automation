@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Write labels incrementally. PR automation, CI diagnostics and reconciliation add or remove only the labels that differ from their own snapshot instead of replacing the whole list, so a label another entry point added concurrently (for example `Risk: High`, which gates approval) is never dropped.
-- Recover default-branch CI incidents whose diagnostics event was displaced. Callers serialize diagnostics per head SHA and GitHub keeps one pending run per group, so every default-branch event now sweeps all completed runs of the configured workflows for its commit. Each incident keeps a ledger of counted runs keyed by run id and attempt: a failure counts once regardless of sweep order (an older run that completes late is still new), and a success counts once and only after the newest counted failure, so a successful rerun of the failing run recovers it.
+- Recover default-branch CI incidents whose diagnostics event was displaced. Callers serialize diagnostics per head SHA and GitHub keeps one pending run per group, so every default-branch event now sweeps all completed runs of the configured workflows for its commit. Runs are processed per attempt and ordered by completion time. Each incident keeps a bounded ledger of counted runs (run id, attempt, completion time) with a floor for evicted entries: a failure counts once regardless of sweep order (an older run that completes late is still new), and a success counts once and only when it completed after the newest counted failure, so a successful rerun of the failing run recovers it. Incidents created before the ledger keep their latest failure counted.
 
 ### Added
 

@@ -144,49 +144,85 @@ export function incidentMarker(fingerprint, config) {
   return `<!-- ${config.gate.incidentMarkerPrefix}:${fingerprint} -->`;
 }
 
-// Runs already counted toward an incident, as `f:<id>.<attempt>` (failures)
-// and `s:<id>.<attempt>` (successes). Sweeps and redeliveries revisit runs in
-// any order, so counting is decided by membership, not by a watermark: an
-// older run that completes late is still new. A rerun keeps its run id and
-// increments the attempt, so the attempt is part of the identity.
-const LEDGER_PATTERN = /<!-- aster-automation-ledger: ([^>]*) -->/;
-const LEDGER_ENTRY = /^[fs]:\d+\.\d+$/;
-const LEDGER_LIMIT = 50;
+// Runs already counted toward an incident.
+//
+// A run point is its identity (`<id>.<attempt>`: a rerun keeps the id and
+// increments the attempt) plus its completion time. Points are ordered by
+// completion time, then id, then attempt; ids and attempts alone say nothing
+// about when an attempt finished.
+//
+// The ledger records counted points as `f:<id>.<attempt>@<seconds>` (failures)
+// and `s:...` (successes). Sweeps and redeliveries revisit runs in any order,
+// so counting is decided by membership: an older run that completes late is
+// still new. The ledger keeps the newest entries; `floor` is the latest time
+// among evicted ones, and anything at or before it counts as already seen.
+// That bounds the ledger at the cost of possibly not counting a run that was
+// never seen yet but finished before the floor, never of counting one twice.
+const LEDGER_PATTERN = /<!-- aster-automation-ledger: (-?\d+) \| ([^>]*?) ?-->/;
+const LEDGER_ENTRY = /^([fs]):(\d+\.\d+)@(\d+)$/;
+const LEDGER_LIMIT = 200;
 
 export function runKey(run) {
   return `${run.id}.${run.run_attempt || 1}`;
 }
 
-export function compareRunKeys(left, right) {
-  const [leftId, leftAttempt] = left.split(".").map(Number);
-  const [rightId, rightAttempt] = right.split(".").map(Number);
-  return leftId - rightId || leftAttempt - rightAttempt;
+export function runPoint(run) {
+  const completed = Date.parse(run.updated_at || run.run_started_at || run.created_at || "");
+  return { key: runKey(run), time: Number.isFinite(completed) ? Math.floor(completed / 1000) : 0 };
 }
 
-export function withIncidentLedger(body, entries) {
-  const comment = `<!-- aster-automation-ledger: ${entries.slice(-LEDGER_LIMIT).join(",")} -->`;
+export function compareRunPoints(left, right) {
+  const [leftId, leftAttempt] = left.key.split(".").map(Number);
+  const [rightId, rightAttempt] = right.key.split(".").map(Number);
+  return left.time - right.time || leftId - rightId || leftAttempt - rightAttempt;
+}
+
+export function parseIncidentLedger(body) {
+  const match = LEDGER_PATTERN.exec(body || "");
+  if (!match) return null;
+  const entries = match[2].split(",").flatMap((raw) => {
+    const entry = LEDGER_ENTRY.exec(raw.trim());
+    return entry ? [{ kind: entry[1], key: entry[2], time: Number(entry[3]) }] : [];
+  });
+  return { floor: Number(match[1]), entries };
+}
+
+export function ledgerHasSeen(ledger, point) {
+  return point.time <= ledger.floor || ledger.entries.some((entry) => entry.key === point.key);
+}
+
+export function recordInLedger(ledger, kind, point) {
+  const entries = [...ledger.entries, { kind, ...point }].sort(compareRunPoints);
+  const evicted = entries.splice(0, Math.max(0, entries.length - LEDGER_LIMIT));
+  const floor = Math.max(ledger.floor, ...evicted.map((entry) => entry.time));
+  return { floor, entries };
+}
+
+export function withIncidentLedger(body, ledger) {
+  const encoded = ledger.entries.map((entry) => `${entry.kind}:${entry.key}@${entry.time}`).join(",");
+  const comment = `<!-- aster-automation-ledger: ${ledger.floor} | ${encoded} -->`;
   return LEDGER_PATTERN.test(body) ? body.replace(LEDGER_PATTERN, comment) : `${body}\n${comment}`;
 }
 
-export function renderIncidentBody({ fingerprint, workflowName, branch, runUrl, sha, failedJobs, occurrences = 1, recoveryStreak = 0, verificationStatus = "awaiting_verification", ledger = [] }, config) {
+export function renderIncidentBody({ fingerprint, workflowName, branch, runUrl, sha, failedJobs, occurrences = 1, recoveryStreak = 0, verificationStatus = "awaiting_verification", ledger = null }, config) {
   const target = config.incidents.recoverySuccesses;
   const rows = failedJobs.map((job) => `| ${escapeMarkdownCell(job.name)} | ${escapeMarkdownCell(failedStep(job))} | [logs](${job.htmlUrl || runUrl}) |`);
   const rendered = `${incidentMarker(fingerprint, config)}\n## CI failure\n\n| Field | Value |\n| --- | --- |\n| Workflow | ${escapeMarkdownCell(workflowName)} |\n| Branch | \`${escapeMarkdownCell(branch)}\` |\n| Commit | \`${escapeMarkdownCell(sha)}\` |\n| Latest run | [open run](${runUrl}) |\n| Occurrences | ${occurrences} |\n| Recovery streak | ${recoveryStreak} / ${target} |\n| Verification status | ${escapeMarkdownCell(verificationStatus)} |\n\n### Failed jobs\n\n| Job | Failed step | Details |\n| --- | --- | --- |\n${rows.join("\n")}\n\nThis issue is updated by trusted automation and closes after ${target} consecutive successful runs of the same workflow and branch.`;
-  return ledger.length > 0 ? withIncidentLedger(rendered, ledger) : rendered;
+  return ledger ? withIncidentLedger(rendered, ledger) : rendered;
 }
 
 export function parseIncidentState(body) {
   const occurrences = Number(body.match(/\| Occurrences \| (\d+) \|/)?.[1] || 0);
   const recoveryStreak = Number(body.match(/\| Recovery streak \| (\d+) \/ \d+ \|/)?.[1] || 0);
   const verificationStatus = body.match(/\| Verification status \| ([^|]+) \|/)?.[1]?.trim() || "awaiting_verification";
-  const ledger = (LEDGER_PATTERN.exec(body)?.[1] || "").split(",").filter((entry) => LEDGER_ENTRY.test(entry));
-  // The newest counted failure; incidents written before the ledger existed
-  // fall back to their latest run link (attempt 1).
-  const failures = ledger.filter((entry) => entry.startsWith("f:")).map((entry) => entry.slice(2));
+  // An incident written before the ledger existed only knows its latest run
+  // link; seed it as a counted failure so the first ledger write keeps it.
   const legacyFailure = body.match(/\| Latest run \| \[open run\]\([^)]*\/runs\/(\d+)/)?.[1];
-  const latestFailure = failures.length > 0
-    ? failures.reduce((newest, key) => (compareRunKeys(key, newest) > 0 ? key : newest))
-    : legacyFailure ? `${legacyFailure}.1` : undefined;
+  const ledger = parseIncidentLedger(body)
+    ?? { floor: -1, entries: legacyFailure ? [{ kind: "f", key: `${legacyFailure}.1`, time: 0 }] : [] };
+  const latestFailure = ledger.entries
+    .filter((entry) => entry.kind === "f")
+    .reduce((newest, entry) => (!newest || compareRunPoints(entry, newest) > 0 ? entry : newest), undefined);
   return { occurrences, recoveryStreak, verificationStatus, ledger, latestFailure };
 }
 

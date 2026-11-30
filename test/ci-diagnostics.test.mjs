@@ -528,7 +528,7 @@ test("incident closes only after two consecutive successes", async () => {
   const success = (id) => eventFor({ id, event: "push", head_branch: "master", conclusion: "success", pull_requests: [] });
   await runCiDiagnostics({ client, event: success(101) });
   assert.match(issue.body, /Recovery streak \| 1 \/ 2/);
-  assert.match(issue.body, /aster-automation-ledger: s:101\.1 -->/);
+  assert.match(issue.body, /aster-automation-ledger: -1 \| s:101\.1@0 -->/);
   assert.equal(updates.at(-1).state, "open");
   // A redelivery of the same success does not count again.
   await runCiDiagnostics({ client, event: success(101) });
@@ -595,15 +595,16 @@ test("a dropped default-branch event is recovered by the next event for the same
     client,
     event: eventFor({ id: 95, name: "Rust CI", event: "push", head_branch: "master", conclusion: "success", pull_requests: [] }),
   });
-  assert.deepEqual(result.sweptRuns, [90, 95]);
+  assert.deepEqual(result.sweptRuns, ["90.1", "95.1"]);
   assert.equal(created.length, 1);
   assert.match(created[0].body, /actions\/runs\/90/);
 });
 
-function failingRun(id, attempt = 1) {
+function failingRun(id, attempt = 1, completed = `2026-11-30T00:${String(id % 60).padStart(2, "0")}:00Z`) {
   return {
     id,
     run_attempt: attempt,
+    updated_at: completed,
     name: "Rust CI",
     event: "push",
     status: "completed",
@@ -654,4 +655,66 @@ test("a successful rerun of the failing run counts toward recovery", async () =>
   assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/);
   await runCiDiagnostics({ client, event: success(501, 1) });
   assert.equal(issues[0].state, "closed");
+});
+
+test("a rerun attempt that fails after later runs succeeded is ordered by completion time", async () => {
+  const succeeded = (id, at) => ({ ...failingRun(id, 1, at), conclusion: "success" });
+  const lateFailure = failingRun(500, 2, "2026-11-30T03:00:00Z");
+  const { client, issues } = incidentTracker(() => [
+    succeeded(600, "2026-11-30T01:00:00Z"),
+    succeeded(700, "2026-11-30T02:00:00Z"),
+    lateFailure,
+  ]);
+  await runCiDiagnostics({ client, event: eventFor({ ...lateFailure, pull_requests: [] }) });
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].state, "open", "successes that finished before the failure must not recover it");
+  assert.match(issues[0].body, /Recovery streak \| 0 \/ 2/);
+});
+
+test("an event for an earlier attempt does not hide the listed newer attempt", async () => {
+  const failed = failingRun(500, 1, "2026-11-30T01:00:00Z");
+  const rerun = { ...failingRun(500, 2, "2026-11-30T02:00:00Z"), conclusion: "success" };
+  const { client, issues } = incidentTracker(() => [rerun]);
+  const result = await runCiDiagnostics({ client, event: eventFor({ ...failed, pull_requests: [] }) });
+  assert.deepEqual(result.sweptRuns, ["500.1", "500.2"]);
+  assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/);
+});
+
+test("evicted ledger entries are not counted again", async () => {
+  const at = (minute) => `2026-11-30T${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}:00Z`;
+  const failures = Array.from({ length: 205 }, (_, index) => failingRun(1000 + index, 1, at(index)));
+  const { client, issues } = incidentTracker(() => failures);
+  const event = eventFor({ ...failures.at(-1), pull_requests: [] });
+  await runCiDiagnostics({ client, event });
+  assert.match(issues[0].body, /\| Occurrences \| 205 \|/);
+  await runCiDiagnostics({ client, event });
+  assert.match(issues[0].body, /\| Occurrences \| 205 \|/, "a second sweep must not recount evicted runs");
+  assert.ok(issues[0].body.length < 65536, "the ledger stays within the issue body limit");
+});
+
+test("a legacy incident keeps its latest failure counted after the first ledger write", async () => {
+  const fingerprint = incidentFingerprint({ workflowName: "Rust CI", branch: "master", failedJobs: [{ name: "Tests" }] });
+  const { client, issues } = incidentTracker(() => [failingRun(500, 1, "2026-11-30T01:00:00Z")]);
+  issues.push({
+    number: 1,
+    state: "open",
+    labels: ["CI: Failure"],
+    body: renderIncidentBody({
+      fingerprint,
+      workflowName: "Rust CI",
+      branch: "master",
+      runUrl: "https://example.test/actions/runs/500",
+      sha: "abc123",
+      failedJobs: [{ name: "Tests", steps: [] }],
+      occurrences: 1,
+    }),
+  });
+  // A success writes the first ledger entry, then a sweep revisits failure 500.
+  await runCiDiagnostics({
+    client,
+    event: eventFor({ ...failingRun(501, 1, "2026-11-30T02:00:00Z"), conclusion: "success", pull_requests: [] }),
+  });
+  await runCiDiagnostics({ client, event: eventFor({ ...failingRun(500, 1, "2026-11-30T01:00:00Z"), pull_requests: [] }) });
+  assert.match(issues[0].body, /\| Occurrences \| 1 \|/);
+  assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/);
 });
