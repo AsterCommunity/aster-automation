@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { labelState } from "./label-state.mjs";
 import { runPrAutomation } from "./test-pr-automation.mjs";
 
 function baseClient(overrides = {}) {
@@ -17,7 +18,8 @@ function baseClient(overrides = {}) {
     createIssueComment: async () => {},
     listIssueTimeline: async () => [],
     updateIssueComment: async () => {},
-    setIssueLabels: async () => {},
+    addIssueLabels: async () => {},
+    removeIssueLabel: async () => {},
     graphql: async (query) => ({
       data: {
         repository: {
@@ -47,36 +49,36 @@ function pull(overrides = {}) {
 }
 
 test("open PR preserves manual labels, replaces managed labels, and initializes a pending gate", async () => {
-  const labelWrites = [];
+  const labels = labelState({ 12: ["Priority: High", "Scope: Storage", "CI: Passed"] });
   const gates = [];
   const client = baseClient({
     getPull: async () => pull({ labels: [{ name: "Priority: High" }, { name: "Scope: Storage" }, { name: "CI: Passed" }] }),
     listPullFiles: async () => [{ filename: "src/webdav/mod.rs" }],
-    setIssueLabels: async (number, labels) => labelWrites.push({ number, labels }),
+    ...labels,
     createCheckRun: async (body) => gates.push(body),
   });
   await runPrAutomation({
     client,
     event: { action: "opened", pull_request: pull() },
   });
-  assert.deepEqual(new Set(labelWrites[0].labels), new Set(["Priority: High", "Rust", "Scope: WebDAV", "Risk: High", "CI: Running"]));
+  assert.deepEqual(new Set(labels.final(12)), new Set(["Priority: High", "Rust", "Scope: WebDAV", "Risk: High", "CI: Running"]));
   assert.equal(gates[0].status, "in_progress");
   assert.match(gates[0].output.summary, /WebDAV Compatibility: pending/);
 });
 
 test("metadata-only PR initializes a successful gate", async () => {
   const gates = [];
-  const labelWrites = [];
+  const labels = labelState({ 12: [] });
   const client = baseClient({
     listPullFiles: async () => [{ filename: "README.md" }],
     createCheckRun: async (body) => gates.push(body),
-    setIssueLabels: async (number, labels) => labelWrites.push({ number, labels }),
+    ...labels,
   });
   await runPrAutomation({ client, event: { action: "opened", pull_request: pull() } });
   assert.equal(gates[0].status, "completed");
   assert.equal(gates[0].conclusion, "success");
-  assert.equal(labelWrites.length, 1);
-  assert.ok(!labelWrites[0].labels.includes("CI: Running"));
+  assert.ok(labels.final(12).includes("Documentation"));
+  assert.ok(!labels.final(12).includes("CI: Running"));
 });
 
 test("metadata-only update resolves an existing stale diagnostics comment", async () => {
@@ -92,21 +94,21 @@ test("metadata-only update resolves an existing stale diagnostics comment", asyn
 });
 
 test("reopened PR preserves passed CI state from its current gate", async () => {
-  const labelWrites = [];
+  const labels = labelState({ 12: ["Rust", "CI: Running"] });
   const client = baseClient({
     getPull: async () => pull({ labels: [{ name: "Rust" }, { name: "CI: Running" }] }),
     listPullFiles: async () => [{ filename: "Cargo.toml" }],
     listCheckRuns: async () => [{ id: 99, name: "PR Gate", status: "completed", conclusion: "success" }],
-    setIssueLabels: async (number, labels) => labelWrites.push({ number, labels }),
+    ...labels,
   });
   await runPrAutomation({ client, event: { action: "reopened", pull_request: pull() } });
-  assert.deepEqual(new Set(labelWrites[0].labels), new Set(["Rust", "Dependencies", "CI: Passed"]));
+  assert.deepEqual(new Set(labels.final(12)), new Set(["Rust", "Dependencies", "CI: Passed"]));
 });
 
 test("closed PR keeps linked issue in progress while another closing PR is open", async () => {
-  const labelWrites = [];
+  const labels = labelState({ 12: [], 44: ["Wait For PR", "Status: In Progress"] });
   const client = baseClient({
-    setIssueLabels: async (number, labels) => labelWrites.push({ number, labels }),
+    ...labels,
     graphql: async () => ({
       data: {
         repository: {
@@ -124,14 +126,14 @@ test("closed PR keeps linked issue in progress while another closing PR is open"
     }),
   });
   await runPrAutomation({ client, event: { action: "closed", pull_request: pull() } });
-  assert.deepEqual(labelWrites, []);
+  assert.deepEqual(labels.ops, []);
 });
 
 test("merged PR marks itself and clears linked issue lifecycle when it is the last PR", async () => {
-  const labelWrites = [];
+  const labels = labelState({ 12: ["Rust", "Status: In Progress", "CI: Running", "CI: Passed"], 44: ["Bug", "Wait For PR", "Status: In Progress"] });
   const client = baseClient({
     getPull: async () => pull({ merged: true, labels: [{ name: "Rust" }, { name: "Status: In Progress" }, { name: "CI: Running" }, { name: "CI: Passed" }] }),
-    setIssueLabels: async (number, labels) => labelWrites.push({ number, labels }),
+    ...labels,
     graphql: async () => ({
       data: {
         repository: {
@@ -152,18 +154,18 @@ test("merged PR marks itself and clears linked issue lifecycle when it is the la
     client,
     event: { action: "closed", pull_request: pull() },
   });
-  assert.deepEqual(new Set(labelWrites[0].labels), new Set(["Rust", "Merged"]));
-  assert.deepEqual(labelWrites[1], { number: 44, labels: ["Bug"] });
+  assert.deepEqual(new Set(labels.final(12)), new Set(["Rust", "Merged"]));
+  assert.deepEqual(labels.final(44), ["Bug"]);
 });
 
 test("closed unmerged PR clears its CI lifecycle labels", async () => {
-  const labelWrites = [];
+  const labels = labelState({ 12: ["Rust", "CI: Running", "CI: Passed"] });
   const client = baseClient({
     getPull: async () => pull({ labels: [{ name: "Rust" }, { name: "CI: Running" }, { name: "CI: Passed" }] }),
-    setIssueLabels: async (number, labels) => labelWrites.push({ number, labels }),
+    ...labels,
   });
   await runPrAutomation({ client, event: { action: "closed", pull_request: pull() } });
-  assert.deepEqual(labelWrites[0], { number: 12, labels: ["Rust"] });
+  assert.deepEqual(labels.final(12), ["Rust"]);
 });
 
 test("closed PR cancels its pending gate and readiness check", async () => {

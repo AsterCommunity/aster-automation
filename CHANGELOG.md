@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Write labels incrementally. PR automation, CI diagnostics and reconciliation add or remove only the labels that differ from their own snapshot instead of replacing the whole list, so a label another entry point added concurrently (for example `Risk: High`, which gates approval) is never dropped.
+- Recover default-branch CI incidents whose diagnostics event was displaced. Callers serialize diagnostics per head SHA and GitHub keeps one pending run per group, so every default-branch event now sweeps all completed runs of the configured workflows for its commit. Recovery counting is idempotent per run: redeliveries, sweeps and successes older than the failing run do not count again.
+
 ### Added
 
 - Shared clippy `disallowed-methods` contract for raw SeaORM transaction, locking and error-inspection entry points. Entries are gated by the AsterForge release that ships their replacement; `validate-repository` checks the managed `clippy.toml` block when `clippyContract` is configured, and `scripts/clippy-contract.mjs sync` updates it.

@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { incidentFingerprint, renderIncidentBody } from "./test-core.mjs";
 import { runCiDiagnostics } from "./test-ci-diagnostics.mjs";
+import { labelState } from "./label-state.mjs";
 
 function eventFor(run) {
   return {
@@ -25,6 +26,9 @@ function eventFor(run) {
 function requiredMethods(overrides = {}) {
   return {
     ensureLabel: async () => {},
+    addIssueLabels: async () => {},
+    removeIssueLabel: async () => {},
+    listWorkflowRunsForSha: async () => [],
     listPullsForCommit: async () => [],
     listOpenPullsByHead: async () => [],
     listIssueComments: async () => [],
@@ -72,7 +76,6 @@ test("fork PR is resolved by head when workflow and commit associations are empt
     }),
     listWorkflowRunJobs: async () => [{ name: "Tests", status: "completed", conclusion: "success", steps: [] }],
     updateCheckRun: async (id, body) => checkUpdates.push({ id, body }),
-    setIssueLabels: async () => {},
   });
 
   await runCiDiagnostics({
@@ -111,7 +114,7 @@ test("fork head fallback ignores a PR that has advanced to another commit", asyn
 test("failed PR workflow updates the existing gate and creates one diagnostics comment", async () => {
   const checkUpdates = [];
   const comments = [];
-  const labelWrites = [];
+  const labels = labelState({ 12: ["Rust", "CI: Running"] });
   let checkListCalls = 0;
   const client = requiredMethods({
     getPull: async () => ({ number: 12, state: "open", head: { sha: "abc123" }, labels: [{ name: "Rust" }, { name: "CI: Running" }] }),
@@ -145,7 +148,7 @@ test("failed PR workflow updates the existing gate and creates one diagnostics c
       steps: [{ name: "Run tests with coverage", conclusion: "failure" }],
     }],
     updateCheckRun: async (id, body) => checkUpdates.push({ id, body }),
-    setIssueLabels: async (number, labels) => labelWrites.push({ number, labels }),
+    ...labels,
     createCheckRun: async () => assert.fail("existing gate should be updated"),
     listIssueComments: async () => [],
     createIssueComment: async (number, body) => comments.push({ number, body }),
@@ -155,7 +158,7 @@ test("failed PR workflow updates the existing gate and creates one diagnostics c
   await runCiDiagnostics({ client, event: eventFor() });
   assert.equal(checkUpdates[0].id, 99);
   assert.equal(checkUpdates[0].body.conclusion, "failure");
-  assert.deepEqual(labelWrites, [{ number: 12, labels: ["Rust"] }]);
+  assert.deepEqual(new Set(labels.final(12)), new Set(["Rust"]));
   assert.equal(comments.length, 1);
   assert.match(comments[0].body, /Tests and coverage/);
 });
@@ -163,7 +166,7 @@ test("failed PR workflow updates the existing gate and creates one diagnostics c
 test("completed gate is superseded instead of reopened when rerun conclusion changes", async () => {
   const created = [];
   const comments = [];
-  const labelWrites = [];
+  const labels = labelState({ 12: ["Dependencies", "CI: Running"] });
   let checkListCalls = 0;
   const client = requiredMethods({
     getPull: async () => ({ number: 12, state: "open", head: { sha: "abc123" }, labels: [{ name: "Dependencies" }, { name: "CI: Running" }] }),
@@ -194,14 +197,14 @@ test("completed gate is superseded instead of reopened when rerun conclusion cha
       { name: "PR Gate", status: "in_progress", conclusion: null, steps: [] },
     ],
     createCheckRun: async (body) => created.push(body),
-    setIssueLabels: async (number, labels) => labelWrites.push({ number, labels }),
+    ...labels,
     updateCheckRun: async () => assert.fail("completed gate should not be reopened"),
     createIssueComment: async (number, body) => comments.push({ number, body }),
   });
   await runCiDiagnostics({ client, event: eventFor({ name: "Security Audit", conclusion: "success" }) });
   assert.equal(created.length, 1);
   assert.equal(created[0].conclusion, "success");
-  assert.deepEqual(labelWrites, [{ number: 12, labels: ["Dependencies", "CI: Passed"] }]);
+  assert.deepEqual(new Set(labels.final(12)), new Set(["Dependencies", "CI: Passed"]));
   assert.equal(comments.length, 1);
   assert.match(comments[0].body, /CI diagnostics resolved/);
   assert.match(comments[0].body, /Security Audit \| PASS/);
@@ -238,7 +241,6 @@ test("foreign pending gate is superseded when the current App cannot update it",
       throw new Error("PATCH /check-runs/99 failed (403): Resource not accessible by integration");
     },
     createCheckRun: async (body) => created.push(body),
-    setIssueLabels: async () => {},
   });
   await runCiDiagnostics({ client, event: eventFor({ name: "Security Audit", conclusion: "success" }) });
   assert.equal(created.length, 1);
@@ -248,7 +250,7 @@ test("foreign pending gate is superseded when the current App cannot update it",
 });
 
 test("CI-running label remains while another required workflow is pending", async () => {
-  const labelWrites = [];
+  const labels = labelState({ 12: ["Rust", "CI: Running"] });
   let checkListCalls = 0;
   const client = requiredMethods({
     getPull: async () => ({ number: 12, state: "open", head: { sha: "abc123" }, labels: [{ name: "Rust" }, { name: "CI: Running" }] }),
@@ -276,16 +278,16 @@ test("CI-running label remains while another required workflow is pending", asyn
     }),
     listWorkflowRunJobs: async () => [{ name: "Tests", status: "completed", conclusion: "success", steps: [] }],
     updateCheckRun: async () => {},
-    setIssueLabels: async (number, labels) => labelWrites.push({ number, labels }),
+    ...labels,
     listIssueComments: async () => [],
   });
   await runCiDiagnostics({ client, event: eventFor({ conclusion: "success" }) });
-  assert.deepEqual(labelWrites, [{ number: 12, labels: ["Rust", "CI: Running"] }]);
+  assert.deepEqual(new Set(labels.final(12)), new Set(["Rust", "CI: Running"]));
 });
 
 test("manual dispatch reconciles a historical workflow run", async () => {
   const checkUpdates = [];
-  const labelWrites = [];
+  const labels = labelState({ 12: ["Rust", "CI: Running"] });
   let checkListCalls = 0;
   const sourceRun = eventFor({ name: "Security Audit", conclusion: "success" }).workflow_run;
   const client = requiredMethods({
@@ -315,7 +317,7 @@ test("manual dispatch reconciles a historical workflow run", async () => {
     },
     listWorkflowRunJobs: async () => [{ name: "Tests", status: "completed", conclusion: "success", steps: [] }],
     updateCheckRun: async (id, body) => checkUpdates.push({ id, body }),
-    setIssueLabels: async (number, labels) => labelWrites.push({ number, labels }),
+    ...labels,
     listIssueComments: async () => [],
   });
   await runCiDiagnostics({
@@ -323,7 +325,7 @@ test("manual dispatch reconciles a historical workflow run", async () => {
     event: { repository: { default_branch: "master" }, inputs: { workflow_run_id: "100" } },
   });
   assert.equal(checkUpdates[0].body.conclusion, "success");
-  assert.deepEqual(labelWrites, [{ number: 12, labels: ["Rust", "CI: Passed"] }]);
+  assert.deepEqual(new Set(labels.final(12)), new Set(["Rust", "CI: Passed"]));
 });
 
 test("manual dispatch rejects a malformed workflow run id", async () => {
@@ -523,11 +525,77 @@ test("incident closes only after two consecutive successes", async () => {
       issue = { ...issue, ...body };
     },
   });
-  const success = eventFor({ event: "push", head_branch: "master", conclusion: "success", pull_requests: [] });
-  await runCiDiagnostics({ client, event: success });
+  const success = (id) => eventFor({ id, event: "push", head_branch: "master", conclusion: "success", pull_requests: [] });
+  await runCiDiagnostics({ client, event: success(101) });
   assert.match(issue.body, /Recovery streak \| 1 \/ 2/);
+  assert.match(issue.body, /Last recovery run \| 101/);
   assert.equal(updates.at(-1).state, "open");
-  await runCiDiagnostics({ client, event: success });
+  // A redelivery of the same success does not count again.
+  await runCiDiagnostics({ client, event: success(101) });
+  assert.match(issue.body, /Recovery streak \| 1 \/ 2/);
+  assert.equal(updates.length, 1);
+  await runCiDiagnostics({ client, event: success(102) });
   assert.equal(updates.at(-1).state, "closed");
   assert.equal(updates.at(-1).state_reason, "completed");
+});
+
+test("a success older than the failing run does not count toward recovery", async () => {
+  const fingerprint = incidentFingerprint({ workflowName: "Rust CI", branch: "master", failedJobs: [{ name: "Tests" }] });
+  const issue = {
+    number: 78,
+    body: renderIncidentBody({
+      fingerprint,
+      workflowName: "Rust CI",
+      branch: "master",
+      runUrl: "https://example.test/actions/runs/500",
+      sha: "failed",
+      failedJobs: [{ name: "Tests", steps: [] }],
+    }),
+  };
+  const client = requiredMethods({
+    listWorkflowRunJobs: async () => [],
+    listOpenIssues: async () => [issue],
+    updateIssue: async () => assert.fail("a success that ran before the failure must not count"),
+  });
+  await runCiDiagnostics({ client, event: eventFor({ id: 450, event: "push", head_branch: "master", conclusion: "success", pull_requests: [] }) });
+});
+
+test("a dropped default-branch event is recovered by the next event for the same commit", async () => {
+  const created = [];
+  const sibling = {
+    id: 90,
+    name: "Rust CI",
+    event: "push",
+    status: "completed",
+    conclusion: "failure",
+    head_branch: "master",
+    head_sha: "abc123",
+    html_url: "https://example.test/actions/runs/90",
+  };
+  const client = requiredMethods({
+    listWorkflowRunsForSha: async (sha) => {
+      assert.equal(sha, "abc123");
+      return [
+        sibling,
+        { ...sibling, id: 91, status: "in_progress", conclusion: null },
+        { ...sibling, id: 92, event: "pull_request" },
+        { ...sibling, id: 93, name: "Not Configured" },
+        { ...sibling, id: 94, head_branch: "feature" },
+      ];
+    },
+    listWorkflowRunJobs: async () => [{ name: "Tests", status: "completed", conclusion: "failure", html_url: "https://example.test/job", steps: [] }],
+    listIssues: async () => [],
+    listOpenIssues: async () => [],
+    createIssue: async (body) => created.push(body),
+    updateIssue: async () => {},
+  });
+  // The source event is a success of another workflow; the failure whose own
+  // diagnostics event was displaced still produces its incident.
+  const result = await runCiDiagnostics({
+    client,
+    event: eventFor({ id: 95, name: "Rust CI", event: "push", head_branch: "master", conclusion: "success", pull_requests: [] }),
+  });
+  assert.deepEqual(result.sweptRuns, [90, 95]);
+  assert.equal(created.length, 1);
+  assert.match(created[0].body, /actions\/runs\/90/);
 });

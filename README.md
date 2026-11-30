@@ -6,12 +6,12 @@ The action owns reusable mechanics; each target repository owns its product-spec
 
 ## Capabilities
 
-- Idempotent changed-file labels while preserving human-owned labels.
+- Idempotent changed-file labels while preserving human-owned labels; every entry point adds or removes only the labels it changes, never replacing the list.
 - Native closing-issue lifecycle synchronization through GitHub GraphQL relationships.
 - One aggregate Check Run for path-filtered workflows.
 - One separate `PR Readiness` Check Run for external checks, mergeability, draft state, current-head human review, and unresolved threads.
 - One update-in-place diagnostic comment per pull request HEAD.
-- Fingerprinted default-branch and scheduled CI incident Issues that accumulate recurrences, reopen after later regressions, and close after consecutive-success recovery.
+- Fingerprinted default-branch and scheduled CI incident Issues that accumulate recurrences, reopen after later regressions, and close after consecutive-success recovery; each event sweeps every completed run of its commit, so an event displaced by the per-SHA concurrency group is not lost.
 - Scheduled open-PR reconciliation that repairs missed events, fork routing gaps, stale labels, readiness reports, and tracking-issue lifecycle.
 - Deterministic milestone release-readiness dashboards and repository workflow/pin contract validation.
 - Superseded-head cleanup and closed pull request recovery that terminate abandoned pending gates across the full PR history.

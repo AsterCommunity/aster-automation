@@ -10,6 +10,7 @@ import {
   renderDiagnosticsComment,
   renderIncidentBody,
 } from "./automation-core.mjs";
+import { applyLabels } from "./labels.mjs";
 import { updateReadiness } from "./pr-readiness.mjs";
 
 function normalizeJob(job) {
@@ -85,11 +86,12 @@ export async function reconcilePullDiagnostics(client, pull, config) {
   const workflows = classifyCheckRuns(await collectWorkflowRuns(client, sha, expected, config), expected);
   const gateState = gateConclusion(workflows);
   await upsertGate(client, sha, workflows, config);
-  const labels = current.labels.map((label) => label.name)
-    .filter((label) => ![config.gate.runningLabel, config.gate.passedLabel].includes(label));
+  const snapshot = current.labels.map((label) => label.name);
+  const labels = snapshot.filter((label) => ![config.gate.runningLabel, config.gate.passedLabel].includes(label));
   if (gateState.status === "in_progress") labels.push(config.gate.runningLabel);
   if (expected.length > 0 && gateState.conclusion === "success") labels.push(config.gate.passedLabel);
-  await client.setIssueLabels(current.number, labels);
+  // Only the gate labels change; labels PR automation manages are untouched.
+  await applyLabels(client, current.number, snapshot, labels);
   const comments = await client.listIssueComments(pull.number);
   const existing = comments.find((comment) => comment.body?.includes(config.gate.commentMarker));
   const body = renderDiagnosticsComment({ sha, workflows }, config);
@@ -166,6 +168,8 @@ async function updateIncidentOnSuccess(client, run, config) {
   const matching = issues.filter((issue) => !issue.pull_request && incidentMatchesWorkflow(issue.body, run.name, run.head_branch));
   for (const issue of matching) {
     const state = parseIncidentState(issue.body);
+    // Redeliveries, sweeps and late older runs must not count twice.
+    if (run.id <= Math.max(state.failureRunId, state.lastRecoveryRunId)) continue;
     const nextStreak = state.recoveryStreak + 1;
     let body = issue.body.replace(
       recoveryPattern(config),
@@ -176,6 +180,11 @@ async function updateIncidentOnSuccess(client, run, config) {
       body = body.replace(/\| Verification status \| [^|]+ \|/, `| Verification status | ${recovered ? "recovered" : "recovering"} |`);
     } else {
       body = body.replace("| Recovery streak |", `| Verification status | ${recovered ? "recovered" : "recovering"} |\n| Recovery streak |`);
+    }
+    if (/\| Last recovery run \| \d+ \|/.test(body)) {
+      body = body.replace(/\| Last recovery run \| \d+ \|/, `| Last recovery run | ${run.id} |`);
+    } else {
+      body = body.replace(/(\| Recovery streak \| [^\n]*\n)/, `$1| Last recovery run | ${run.id} |\n`);
     }
     await client.updateIssue(issue.number, {
       body,
@@ -227,8 +236,30 @@ export async function runCiDiagnostics({ client, event, config }) {
       headBranch: run.head_branch,
     };
   }
-  const jobs = (await client.listWorkflowRunJobs(run.id)).map(normalizeJob);
-  if (["failure", "timed_out", "action_required"].includes(run.conclusion)) await updateIncidentOnFailure(client, run, jobs, config);
-  else if (run.conclusion === "success") await updateIncidentOnSuccess(client, run, config);
-  return { outcome: "reconciled_default_branch_incident", sourceRun: run.id, conclusion: run.conclusion };
+  // Callers serialize diagnostics per head SHA, and GitHub keeps at most one
+  // pending run per concurrency group: an event can be dropped. Every event
+  // therefore sweeps all completed default-branch runs of the configured
+  // workflows for its SHA; the event that displaced another still runs and
+  // covers it. Failure and success handling are idempotent per run.
+  const names = new Set([...config.workflows.map((workflow) => workflow.name), run.name]);
+  const runs = new Map();
+  for (const sibling of await client.listWorkflowRunsForSha(run.head_sha)) {
+    if (!names.has(sibling.name) || sibling.status !== "completed" || sibling.event === "pull_request") continue;
+    if (sibling.event !== "schedule" && sibling.head_branch !== repositoryDefaultBranch) continue;
+    runs.set(sibling.id, sibling);
+  }
+  runs.set(run.id, run);
+  const swept = [];
+  for (const candidate of [...runs.values()].sort((left, right) => left.id - right.id)) {
+    if (["failure", "timed_out", "action_required"].includes(candidate.conclusion)) {
+      const jobs = (await client.listWorkflowRunJobs(candidate.id)).map(normalizeJob);
+      await updateIncidentOnFailure(client, candidate, jobs, config);
+    } else if (candidate.conclusion === "success") {
+      await updateIncidentOnSuccess(client, candidate, config);
+    } else {
+      continue;
+    }
+    swept.push(candidate.id);
+  }
+  return { outcome: "reconciled_default_branch_incident", sourceRun: run.id, conclusion: run.conclusion, sweptRuns: swept };
 }

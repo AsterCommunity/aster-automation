@@ -154,7 +154,11 @@ export function parseIncidentState(body) {
   const occurrences = Number(body.match(/\| Occurrences \| (\d+) \|/)?.[1] || 0);
   const recoveryStreak = Number(body.match(/\| Recovery streak \| (\d+) \/ \d+ \|/)?.[1] || 0);
   const verificationStatus = body.match(/\| Verification status \| ([^|]+) \|/)?.[1]?.trim() || "awaiting_verification";
-  return { occurrences, recoveryStreak, verificationStatus };
+  // The failing run and the last success counted toward recovery; a success at
+  // or before either one is not counted again.
+  const failureRunId = Number(body.match(/\| Latest run \| \[open run\]\([^)]*\/runs\/(\d+)/)?.[1] || 0);
+  const lastRecoveryRunId = Number(body.match(/\| Last recovery run \| (\d+) \|/)?.[1] || 0);
+  return { occurrences, recoveryStreak, verificationStatus, failureRunId, lastRecoveryRunId };
 }
 
 export function isInfrastructureFailure(failedJobs) {
