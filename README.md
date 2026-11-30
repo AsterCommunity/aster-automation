@@ -16,6 +16,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - Deterministic milestone release-readiness dashboards and repository workflow/pin contract validation.
 - Superseded-head cleanup and closed pull request recovery that terminate abandoned pending gates across the full PR history.
 - Configuration validation without dependencies or generated bundles.
+- A shared clippy `disallowed-methods` contract that keeps raw SeaORM transaction, locking and error-inspection entry points behind their AsterForge replacements, gated by the locked `aster_forge_db` version.
 
 ## Trust boundary
 
@@ -44,8 +45,11 @@ Supported modes:
 - `pr-readiness`
 - `reconcile-repository`
 - `milestone-dashboard`
+- `sync-clippy-contract` — from a scheduled default-branch run, opens or refreshes the `aster-automation/clippy-contract` pull request when the managed `clippy.toml` block is out of date, and closes it once the default branch is in sync
 - `validate-config`
 - `validate-repository` — additionally rejects path patterns in `labels.rules` and `workflows` that match no tracked file, so renamed or deleted directories cannot silently disable labels and CI triggers
+
+- `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the `aster_forge_db` version in `Cargo.lock`; run `node scripts/clippy-contract.mjs sync <repository>` from the pinned revision to update it
 
 See [migration](docs/migration.md) and [GitHub App identity](docs/github-app.md) for the complete workflow shape.
 

@@ -100,6 +100,13 @@ export function validateConfig(config) {
   }
   const workflowNames = config.workflows.map((workflow) => workflow.name);
   if (new Set(workflowNames).size !== workflowNames.length) throw new Error("workflow names must be unique");
+  if (config.clippyContract !== undefined) {
+    if (!config.clippyContract || typeof config.clippyContract !== "object" || Array.isArray(config.clippyContract)) {
+      throw new Error("clippyContract must be an object");
+    }
+    const path = requireString(config.clippyContract.path, "clippyContract.path");
+    if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) throw new Error("clippyContract.path must be repository-relative");
+  }
   if (!Array.isArray(config.diagnosticHints)) throw new Error("diagnosticHints must be an array");
   for (const [index, hint] of config.diagnosticHints.entries()) {
     const pattern = requireString(hint?.pattern, `diagnosticHints[${index}].pattern`);

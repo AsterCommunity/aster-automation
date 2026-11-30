@@ -74,3 +74,51 @@ Call modes `validate-config` and `validate-repository` after checkout. Both mode
 - Closing a pending pull request completes its gate as cancelled.
 - A default-branch failure creates or updates one fingerprinted incident, reopens that same issue when the failure recurs after recovery, and closes only after the configured success streak.
 - API write actors are the organization App bot after identity cutover.
+
+## Shared clippy contract
+
+`contracts/clippy-disallowed-methods.json` is the single source for SeaORM entry points that must go through AsterForge primitives (raw `begin`/`commit`, `lock_exclusive`, `DbErr::sql_err`). Each entry records the `aster_forge_db` release that ships its replacement in `since`; a repository is required to carry exactly the entries released at or before the oldest `aster_forge_db` version in its `Cargo.lock`, so a lint never points at a primitive the repository cannot call yet. A `Cargo.lock` package without `source` is the crate's own workspace (AsterForge itself): it carries every entry, because its replacements are in the tree while its locked version may lag until the release sync.
+
+Opt in with:
+
+```json
+"clippyContract": { "path": "clippy.toml" }
+```
+
+`validate-repository` then rejects a missing or edited managed block. The caller's `validate-repository` workflow must also run when `Cargo.lock` or `clippy.toml` change: add both to its `paths` filter, otherwise an AsterForge upgrade or a hand edit never reaches the check. The action never writes to the repository; update the block locally with the pinned revision after upgrading AsterForge or the automation pin:
+
+```bash
+node scripts/clippy-contract.mjs sync ../AsterProduct
+```
+
+The block lives inside the single `disallowed-methods` array, which must be written as a multi-line array. Repository-owned entries stay in the same array outside the markers and are preserved. Code that genuinely needs a raw entry point opts out with `#[expect(clippy::disallowed_methods, reason = "...")]`, keeping the reason at the call site.
+
+### Automatic sync pull requests
+
+Add a step to the scheduled reconciliation workflow so drift becomes a pull request instead of a failed check. Runs must be serialized: two overlapping runs that both see no open pull request could both reset the branch, discarding fixes a maintainer pushed in between. Keep a workflow-level concurrency group that queues instead of cancelling:
+
+```yaml
+concurrency:
+  group: repository-reconciliation
+  cancel-in-progress: false
+```
+ The App token needs write access to contents and pull requests, and the checkout keeps `persist-credentials: false` because every write goes through the API:
+
+```yaml
+      - id: clippy-token
+        uses: actions/create-github-app-token@PINNED_APP_TOKEN_SHA
+        with:
+          app-id: ${{ vars.ASTER_AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.ASTER_AUTOMATION_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - uses: AsterCommunity/aster-automation@PINNED_AUTOMATION_SHA
+        with:
+          mode: sync-clippy-contract
+          token: ${{ steps.clippy-token.outputs.token }}
+```
+
+The mode only runs on the default branch. With no open pull request it resets `aster-automation/clippy-contract` to the checked-out commit, writes the synchronized file, and opens a pull request; pull requests opened by the App run the repository's CI, so new clippy violations show up there. While the pull request is open, maintainers may push violation fixes to its branch: later contract changes are added as new commits computed from the branch's own `clippy.toml` and the branch is never reset. Once the default branch carries the current block (merged, or synchronized by hand) the stale pull request is closed.
+
+A new AsterForge primitive adds its entries here (with `since` set to its first release) in the same change set that syncs AsterForge's own `clippy.toml`.

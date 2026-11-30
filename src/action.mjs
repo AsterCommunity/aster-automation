@@ -6,6 +6,7 @@ import { GitHubClient } from "./github-client.mjs";
 import { runPrAutomation } from "./pr-automation.mjs";
 import { updateReadiness } from "./pr-readiness.mjs";
 import { reconcileRepository, updateMilestoneDashboard } from "./repository-reconcile.mjs";
+import { syncClippyContractPull } from "./clippy-sync.mjs";
 import { validateRepositoryContract } from "./repository-contract.mjs";
 
 function input(name) {
@@ -34,6 +35,9 @@ if (mode === "validate-config") {
   else if (mode === "ci-diagnostics") result = await runCiDiagnostics({ client, event, config });
   else if (mode === "reconcile-repository") result = await reconcileRepository({ client, config });
   else if (mode === "milestone-dashboard") result = await updateMilestoneDashboard(client, config);
+  else if (mode === "sync-clippy-contract") {
+    result = await syncClippyContractPull({ client, workspace: process.env.GITHUB_WORKSPACE, config, ref: process.env.GITHUB_REF });
+  }
   else if (mode === "pr-readiness") {
     const number = Number(event.inputs?.pull_request_number || event.pull_request?.number);
     if (!Number.isInteger(number) || number <= 0) throw new Error("pr-readiness requires a positive pull_request_number");
