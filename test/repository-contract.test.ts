@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { loadConfig } from "../src/config.ts";
 import { validateRepositoryContract } from "../src/repository-contract.ts";
 import type { AutomationConfig } from "../src/config.ts";
 import { errorMessage } from "../src/github-client.ts";
@@ -99,6 +101,23 @@ test("repository contract enforces the opt-in clippy contract", async () => {
     const enforced = { ...minimal, clippyContract: { path: "clippy.toml" } };
     await assert.rejects(validateRepositoryContract({ workspace, config: enforced }), /clippy\.toml managed disallowed-methods block is out of sync/);
     assert.equal((await validateRepositoryContract({ workspace, config: minimal })).clippyContract, null);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+// The same layout the Self-test workflow gives the action on a real runner.
+test("the committed fixture repository satisfies the contract", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "aster-automation-fixture-"));
+  try {
+    cpSync(fileURLToPath(new URL("fixtures/repository", import.meta.url)), workspace, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    execFileSync("git", ["add", ".github", "src"], { cwd: workspace });
+    const fixture = await loadConfig({ workspace, configPath: ".github/aster-automation.json" });
+    const result = await validateRepositoryContract({ workspace, config: fixture });
+    assert.equal(result.outcome, "validated_repository_contract");
+    assert.equal(result.deadPathPatterns, 0);
+    assert.deepEqual(result.mutableActionPins, []);
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

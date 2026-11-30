@@ -1,0 +1,15 @@
+name: CI Diagnostics
+
+on:
+  workflow_run:
+    workflows:
+      - Build
+    types: [completed]
+
+jobs:
+  diagnostics:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: AsterCommunity/aster-automation@26bfe5f6250bc6c2358b43016c00b7d8c585cf64
+        with:
+          mode: ci-diagnostics

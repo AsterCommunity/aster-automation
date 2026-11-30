@@ -10,9 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Migrated the action, scripts and tests from JavaScript to TypeScript without a build step. The runner's `node24` executes `src/action.ts` directly, nothing generated is committed and there are still no runtime dependencies, so a pinned commit remains exactly the code that runs. `npm run validate` now runs `tsc --noEmit` under a strict configuration and the `node --test` suite; `typescript` and `@types/node` are development dependencies.
-- Configuration, event payloads, GitHub API responses and the clippy contract are decoded from `unknown` at the boundary. A response missing a field the action relies on now fails with an error naming the field instead of failing later or writing `undefined`.
+- Configuration, event payloads, GitHub API responses and the clippy contract are decoded from `unknown` at the boundary. Fields the REST contract marks nullable or optional are accepted (a job's `html_url`, a run's `name` and `status`, a dispatch event's `inputs`, an issue label's `name`); a response missing a field the action relies on fails with an error naming the field instead of failing later or writing `undefined`. A run without a workflow name never matches a configured workflow or an incident, and a label object without a name is ignored.
+- A label `color` must be a six-digit hex string; values that only stringify to one, such as the number `123456`, are rejected because GitHub requires a string.
 - The clippy CLI is now `node scripts/clippy-contract.ts`; the managed `clippy.toml` marker text is unchanged, so synchronized repositories stay in sync.
-- The `CI` workflow is replaced by `Self-test`, which runs the action from the checkout on a GitHub-hosted runner before type checking and testing on Node.js 24.
+- The `CI` workflow is replaced by `Self-test`, which runs the action from the checkout on a GitHub-hosted runner in `validate-config` mode and, against the committed fixture repository in `test/fixtures/repository`, in `validate-repository` mode, then type-checks and tests on Node.js 24.
 
 ### Fixed
 

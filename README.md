@@ -69,7 +69,7 @@ npm ci
 npm run validate   # tsc --noEmit, then node --test test/*.test.ts
 ```
 
-The `Self-test` workflow runs the action from the checkout (`uses: ./`) on a GitHub-hosted runner and then runs the same validation.
+The `Self-test` workflow runs the action from the checkout (`uses: ./`) on a GitHub-hosted runner in `validate-config` mode, and in `validate-repository` mode against the fixture repository in `test/fixtures/repository`, then runs the same validation.
 
 ## Versioning
 
