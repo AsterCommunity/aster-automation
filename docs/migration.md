@@ -77,7 +77,7 @@ Call modes `validate-config` and `validate-repository` after checkout. Both mode
 
 ## Shared clippy contract
 
-`contracts/clippy-disallowed-methods.json` is the single source for SeaORM entry points that must go through AsterForge primitives (raw `begin`/`commit`, `lock_exclusive`, `DbErr::sql_err`). Each entry records the `aster_forge_db` release that ships its replacement in `since`; a repository is required to carry exactly the entries released at or before the oldest `aster_forge_db` version in its `Cargo.lock`, so a lint never points at a primitive the repository cannot call yet.
+`contracts/clippy-disallowed-methods.json` is the single source for SeaORM entry points that must go through AsterForge primitives (raw `begin`/`commit`, `lock_exclusive`, `DbErr::sql_err`). Each entry records the `aster_forge_db` release that ships its replacement in `since`; a repository is required to carry exactly the entries released at or before the oldest `aster_forge_db` version in its `Cargo.lock`, so a lint never points at a primitive the repository cannot call yet. A `Cargo.lock` package without `source` is the crate's own workspace (AsterForge itself): it carries every entry, because its replacements are in the tree while its locked version may lag until the release sync.
 
 Opt in with:
 

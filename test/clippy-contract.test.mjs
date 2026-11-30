@@ -73,6 +73,19 @@ test("the contract follows the oldest locked copy of the crate", () => {
   assert.equal(requiredEntries(contract, "0.1.0").length, 2);
 });
 
+test("the crate's own workspace requires every entry regardless of its lagging locked version", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aster-automation-clippy-"));
+  try {
+    await writeFile(join(root, "Cargo.lock"), "[[package]]\nname = \"aster_forge_db\"\nversion = \"0.1.0-alpha.1\"\ndependencies = [\n \"sea-orm\",\n]\n");
+    await assert.rejects(validateClippyContractFile({ workspace: root, contract }), /aster_forge_db workspace member, 2 required entries/);
+    const content = await sync(root);
+    assert.match(content, /sea_orm::DbErr::sql_err/);
+    assert.equal((await validateClippyContractFile({ workspace: root, contract })).version, "local");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a repository on a release without replacements needs no clippy.toml", async () => {
   await withWorkspace({ lockVersions: ["0.1.0-alpha.5"] }, async (root) => {
     const result = await validateClippyContractFile({ workspace: root, contract });

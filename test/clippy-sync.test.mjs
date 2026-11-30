@@ -16,7 +16,7 @@ const contract = validateClippyContract({
 const config = { ...fixture, clippyContract: { path: "clippy.toml" } };
 const ref = "refs/heads/master";
 const head = () => "a".repeat(40);
-const lock = (version) => `[[package]]\nname = "aster_forge_db"\nversion = "${version}"\n`;
+const lock = (version) => `[[package]]\nname = "aster_forge_db"\nversion = "${version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
 const synced = renderClippyContent(undefined, contract.entries);
 
 function encoded(content, sha = "blob-sha") {

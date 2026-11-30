@@ -80,21 +80,35 @@ export function compareVersions(left, right) {
   return 0;
 }
 
-// Every version of `crate` resolved in Cargo.lock. Several can coexist; the
-// contract follows the oldest, because only entry points replaceable in every
-// linked copy can be disallowed.
-export function lockedVersions(lockSource, crate) {
-  const versions = [];
+// The copies of `crate` resolved in Cargo.lock. A package without `source` is
+// a member of the repository's own workspace (AsterForge itself): its
+// replacements are in the tree, while its locked version may lag until the
+// release sync, so it is reported as `local` instead of by version.
+export function lockedPackages(lockSource, crate) {
+  const packages = [];
   for (const block of lockSource.split(/^\[\[package\]\]\s*$/m).slice(1)) {
     const name = /^name\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
     const version = /^version\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
-    if (name === crate && version) versions.push(version);
+    if (name === crate && version) packages.push({ version, local: !/^source\s*=/m.test(block) });
   }
-  return versions.sort(compareVersions);
+  return packages;
 }
 
+// Registry versions in ascending order. Several can coexist; the contract
+// follows the oldest, because only entry points replaceable in every linked
+// copy can be disallowed.
+export function lockedVersions(lockSource, crate) {
+  return lockedPackages(lockSource, crate)
+    .filter((entry) => !entry.local)
+    .map((entry) => entry.version)
+    .sort(compareVersions);
+}
+
+// `version` is a registry version, `"local"` for the crate's own workspace
+// (every entry applies), or undefined when the crate is not used.
 export function requiredEntries(contract, version) {
   if (version === undefined) return [];
+  if (version === "local") return contract.entries;
   return contract.entries.filter((entry) => compareVersions(entry.since, version) <= 0);
 }
 
@@ -175,8 +189,9 @@ export function renderClippyContent(current, entries) {
 export async function planClippyContract({ workspace, path = "clippy.toml", contract }) {
   contract ??= await loadClippyContract();
   const lock = await readOptional(join(workspace, "Cargo.lock"));
-  const versions = lock === undefined ? [] : lockedVersions(lock, contract.crate);
-  const version = versions[0];
+  const packages = lock === undefined ? [] : lockedPackages(lock, contract.crate);
+  const versions = lockedVersions(lock ?? "", contract.crate);
+  const version = packages.some((entry) => entry.local) ? "local" : versions[0];
   const entries = requiredEntries(contract, version);
   const current = await readOptional(join(workspace, path));
   const content = renderClippyContent(current, entries);
@@ -196,7 +211,9 @@ export async function planClippyContract({ workspace, path = "clippy.toml", cont
 export async function validateClippyContractFile(options) {
   const plan = await planClippyContract(options);
   if (!plan.inSync) {
-    const scope = plan.contractVersion === undefined ? `no ${plan.crate} in Cargo.lock` : `${plan.crate} ${plan.contractVersion}`;
+    const scope = plan.contractVersion === undefined
+      ? `no ${plan.crate} in Cargo.lock`
+      : plan.contractVersion === "local" ? `${plan.crate} workspace member` : `${plan.crate} ${plan.contractVersion}`;
     throw new Error(
       `${plan.path} managed disallowed-methods block is out of sync (${scope}, ${plan.required} required entries); ` +
       "run `node scripts/clippy-contract.mjs sync <repository>` with the pinned aster-automation revision",

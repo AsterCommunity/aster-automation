@@ -14,7 +14,7 @@ if (command === "check") {
   process.stdout.write(`${JSON.stringify(await validateClippyContractFile({ workspace, path }))}\n`);
 } else {
   const plan = await planClippyContract({ workspace, path });
-  if (!plan.inSync) await writeFile(join(workspace, path), plan.content);
+  if (!plan.inSync) await writeFile(join(workspace, path), plan.content ?? "");
   process.stdout.write(`${JSON.stringify({
     outcome: plan.inSync ? "clippy_contract_unchanged" : "clippy_contract_synced",
     crate: plan.crate,
