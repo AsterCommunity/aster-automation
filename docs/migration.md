@@ -65,6 +65,26 @@ The `PR Readiness` check reports configured external checks, mergeability, draft
 
 Use the strict body field `Tracking-Issue: #123` for a non-closing acceptance relationship. Native closing issue references remain the only relationship that can drive automatic issue closure.
 
+### Incident state format
+
+Each CI incident issue keeps its state in comments written by the automation, one per counted run, and the issue body is a summary rendered from them. A state record is a comment that starts with a hidden marker:
+
+```text
+<!-- aster-automation-incident-record {"v":1,"kind":"failure","run":"500.1","time":1764460800,...} -->
+```
+
+- `failure` records a failed attempt with the incident's fingerprint (its run link, commit, failed jobs and whether it looked like an infrastructure failure), `success` a successful attempt of the same workflow and branch, and `reset` a failure with another fingerprint that restarted this incident's recovery. `run` is `<run id>.<attempt>` and `time` the completion time in seconds.
+- Occurrences, the recovery streak, the verification status, the latest failure and whether the incident is open are derived by replaying the records in comment order with the counting rules: a failure counts once whatever order it arrives in, one that completed before already counted runs only adds an occurrence, a success counts once and only after the newest counted failure (a successful rerun of the failing run counts), and the success that completes `recoverySuccesses` closes the incident. Replay keeps the bounded ledger and its floor, so a run that completed at or before the floor is treated as already seen.
+- A record whose run was already counted is a no-op, so redelivered events and racing writers are harmless. Concurrent events for different commits each append their own record instead of rewriting the body, so no counted run or recovery step is lost; the summary is re-rendered by every writer until a listing after its write shows no new record. The issue state is only set by the writer whose record last decided it (or a later one), so a manual close stands until a new failure.
+- Only comments by bot authors (GitHub Apps and `github-actions`) are read as records. Do not edit or delete them; doing so changes the incident's counts. Comments by people are ignored, and discussion on incident issues is unaffected.
+- Each counted run adds one comment, so an incident accumulates one comment per counted failure and success, and every event that touches it reads them all (100 per request). If GitHub rejects a new comment, the event fails and is retried instead of losing the run.
+
+### Migrating existing incidents
+
+Incidents created by earlier releases, including the run ledger release (`<!-- aster-automation-ledger: ... -->` in the body), are migrated on the first event that touches them. That event appends one `baseline` record copied from the body: occurrences, recovery streak, verification status, open or closed, the run ledger with its floor (or, for incidents from before the ledger, the latest run as a counted failure of any attempt with its completion time resolved once), and the latest failure's run link, commit and failed jobs. The body is then rewritten as a summary carrying `<!-- aster-automation-incident-summary: v1 -->`; a body with that marker is never read as state again. Racing migrations may each append a baseline; replay uses the first.
+
+No manual step is needed. Upgrade every caller of `ci-diagnostics` in a repository to the same pin: a caller on an earlier release would keep writing counts into the body, which this release no longer reads.
+
 ## Validation workflow
 
 Call modes `validate-config` and `validate-repository` after checkout. Both modes perform no GitHub writes; `validate-repository` cross-checks workflow names, diagnostics subscriptions, and the shared immutable automation pin.

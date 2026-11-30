@@ -167,15 +167,27 @@ function decodeMilestoneReference(value: unknown, path: string) {
   return value;
 }
 
+function decodeCommentAuthor(value: unknown, path: string) {
+  requireObject(value, path);
+  optionalField(value, "login", `${path}.login`, string);
+  // `Bot` for GitHub Apps and `github-actions`; incident state records are
+  // only trusted from bot authors.
+  optionalField(value, "type", `${path}.type`, string);
+  return value;
+}
+
 /**
  * Decodes an issue or pull request comment.
  *
- * @throws Error when `id` is missing or `body` is not a string.
+ * @throws Error when `id` is missing, `body` is not a string or a present
+ *   author is malformed.
  */
 export function decodeIssueComment(value: unknown, path: string) {
   requireObject(value, path);
   field(value, "id", `${path}.id`, number);
   optionalField(value, "body", `${path}.body`, string);
+  // Null for a deleted account.
+  optionalField(value, "user", `${path}.user`, nullable(decodeCommentAuthor));
   return value;
 }
 

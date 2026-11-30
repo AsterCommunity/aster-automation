@@ -113,7 +113,8 @@ export interface GitHubApi {
   listMilestones(state?: string): Promise<Milestone[]>;
   getBranch(branch: string): Promise<Branch>;
   getRepository(): Promise<Repository>;
-  createIssue(body: IssueRequest): Promise<unknown>;
+  /** Creates an issue and returns it, including its number. */
+  createIssue(body: IssueRequest): Promise<Issue>;
   updateIssue(number: number, body: IssueRequest): Promise<unknown>;
   /** The branch ref, or null when the branch does not exist. */
   getBranchRef(branch: string): Promise<unknown>;
@@ -352,8 +353,9 @@ export class GitHubClient implements GitHubApi {
     return decodeRepository(await this.request("GET", path), path);
   }
 
-  createIssue(body: IssueRequest): Promise<unknown> {
-    return this.request("POST", this.repoPath("/issues"), body);
+  async createIssue(body: IssueRequest): Promise<Issue> {
+    const path = this.repoPath("/issues");
+    return decodeIssue(await this.request("POST", path, body), path);
   }
 
   updateIssue(number: number, body: IssueRequest): Promise<unknown> {
