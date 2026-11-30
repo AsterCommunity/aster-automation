@@ -11,6 +11,12 @@ The target repository retains:
 
 This repository owns the GitHub API client, state machines, rendering, validation, and recovery semantics.
 
+## Pinned code is executed code
+
+The action is TypeScript run without a build step. `action.yml` declares `runs.using: node24` with `main: src/action.ts`, and the runner executes the source directly by stripping types. There is no bundle, no `dist/` and no runtime dependency, so the full commit SHA a workflow pins is exactly the code that runs. Review a pin update by reading the source diff; there is no generated artifact to compare.
+
+The maintainer CLI (`scripts/clippy-contract.ts`) is run the same way with Node.js 24 or newer and needs no `npm install`.
+
 ## Pull request workflow
 
 ```yaml
@@ -66,7 +72,7 @@ Call modes `validate-config` and `validate-repository` after checkout. Both mode
 ## Acceptance
 
 - The target repository configuration validates.
-- Unit and workflow static checks pass in the shared repository.
+- Type checking, unit tests and the `Self-test` workflow pass in the shared repository.
 - A target pull request receives labels and one aggregate gate from the pinned action commit.
 - A source workflow completion updates the same gate and diagnostic comment.
 - A readiness check explains external-check, review, draft, conflict, and thread blockers for the current head.
@@ -88,7 +94,7 @@ Opt in with:
 `validate-repository` then rejects a missing or edited managed block. The caller's `validate-repository` workflow must also run when `Cargo.lock` or `clippy.toml` change: add both to its `paths` filter, otherwise an AsterForge upgrade or a hand edit never reaches the check. The action never writes to the repository; update the block locally with the pinned revision after upgrading AsterForge or the automation pin:
 
 ```bash
-node scripts/clippy-contract.mjs sync ../AsterProduct
+node scripts/clippy-contract.ts sync ../AsterProduct
 ```
 
 The block lives inside the single `disallowed-methods` array, which must be written as a multi-line array. Repository-owned entries stay in the same array outside the markers and are preserved. Code that genuinely needs a raw entry point opts out with `#[expect(clippy::disallowed_methods, reason = "...")]`, keeping the reason at the call site.

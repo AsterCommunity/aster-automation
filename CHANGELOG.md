@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Migrated the action, scripts and tests from JavaScript to TypeScript without a build step. The runner's `node24` executes `src/action.ts` directly, nothing generated is committed and there are still no runtime dependencies, so a pinned commit remains exactly the code that runs. `npm run validate` now runs `tsc --noEmit` under a strict configuration and the `node --test` suite; `typescript` and `@types/node` are development dependencies.
+- Configuration, event payloads, GitHub API responses and the clippy contract are decoded from `unknown` at the boundary. A response missing a field the action relies on now fails with an error naming the field instead of failing later or writing `undefined`.
+- The clippy CLI is now `node scripts/clippy-contract.ts`; the managed `clippy.toml` marker text is unchanged, so synchronized repositories stay in sync.
+- The `CI` workflow is replaced by `Self-test`, which runs the action from the checkout on a GitHub-hosted runner before type checking and testing on Node.js 24.
+
 ### Fixed
 
 - Write labels incrementally. PR automation, CI diagnostics and reconciliation add or remove only the labels that differ from their own snapshot instead of replacing the whole list, so a label another entry point added concurrently (for example `Risk: High`, which gates approval) is never dropped.
@@ -14,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Shared clippy `disallowed-methods` contract for raw SeaORM transaction, locking and error-inspection entry points. Entries are gated by the AsterForge release that ships their replacement; `validate-repository` checks the managed `clippy.toml` block when `clippyContract` is configured, and `scripts/clippy-contract.mjs sync` updates it.
+- Shared clippy `disallowed-methods` contract for raw SeaORM transaction, locking and error-inspection entry points. Entries are gated by the AsterForge release that ships their replacement; `validate-repository` checks the managed `clippy.toml` block when `clippyContract` is configured, and `scripts/clippy-contract.ts sync` updates it.
 - `sync-clippy-contract` mode opens or refreshes a synchronization pull request for an out-of-date managed block, never resets a branch with an open pull request, and closes the pull request once the default branch is in sync.
 
 ### Fixed
