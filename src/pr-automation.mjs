@@ -143,7 +143,7 @@ async function synchronizeClosedPull(client, pull, config) {
     if (hasAnotherOpenPull) continue;
     const current = issue.labels.nodes.map((label) => label.name);
     const next = current.filter((label) => ![config.linkedIssues.waitLabel, config.linkedIssues.inProgressLabel].includes(label));
-    await applyLabels(client, issue.number, current, next);
+    await applyLabels(client, issue.number, current, next, { removeLast: [config.linkedIssues.waitLabel] });
   }
   return {
     outcome: "reconciled_closed_pull",

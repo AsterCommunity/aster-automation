@@ -17,3 +17,10 @@ test("no change makes no request", async () => {
   await applyLabels(labels, 12, ["Rust"], ["Rust"]);
   assert.deepEqual(labels.ops, []);
 });
+
+test("labels that make an issue discoverable are removed last", async () => {
+  const removed = [];
+  const client = { addIssueLabels: async () => {}, removeIssueLabel: async (_number, name) => removed.push(name) };
+  await applyLabels(client, 7, ["Awaiting PR", "Status: In Progress"], [], { removeLast: ["Awaiting PR"] });
+  assert.deepEqual(removed, ["Status: In Progress", "Awaiting PR"]);
+});

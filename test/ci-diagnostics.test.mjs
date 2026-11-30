@@ -759,7 +759,7 @@ test("a legacy failure whose run is gone is ordered by run id, not as the earlie
   issues.push(legacyIncident(500));
   await runCiDiagnostics({ client, event: eventFor({ ...succeeded(501), pull_requests: [] }) });
   assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/, "only the run after the failure counts");
-  assert.match(issues[0].body, /f:500\.1@\?/);
+  assert.match(issues[0].body, /f:500\.0@\?/);
 });
 
 test("failed jobs are read from the processed attempt, keeping the fingerprint", async () => {
@@ -797,4 +797,80 @@ test("a failure that completed before counted runs only adds an occurrence", asy
   assert.match(issues[0].body, /\| Occurrences \| 2 \|/);
   assert.match(issues[0].body, /Recovery streak \| 2 \/ 2/);
   assert.match(issues[0].body, /actions\/runs\/100\)/, "the latest run stays the newest failure");
+});
+
+test("a legacy failure counts once whichever attempt actually failed", async () => {
+  const { client, issues } = incidentTracker(() => [failingRun(500, 2, "2026-11-30T01:00:00Z")]);
+  issues.push(legacyIncident(500));
+  await runCiDiagnostics({ client, event: eventFor({ ...failingRun(500, 2, "2026-11-30T01:00:00Z"), pull_requests: [] }) });
+  assert.match(issues[0].body, /\| Occurrences \| 1 \|/);
+  // A successful rerun of the same run still counts toward recovery.
+  await runCiDiagnostics({
+    client,
+    event: eventFor({ ...failingRun(500, 3, "2026-11-30T02:00:00Z"), conclusion: "success", pull_requests: [] }),
+  });
+  assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/);
+});
+
+test("a legacy failure takes the completion time of its failed attempt, not a later rerun", async () => {
+  const succeeded = (id, at) => ({ ...failingRun(id, 1, at), conclusion: "success" });
+  const { client, issues } = incidentTracker(() => [succeeded(501, "2026-11-30T02:00:00Z")]);
+  client.getWorkflowRun = async () => ({ ...failingRun(500, 2, "2026-11-30T03:00:00Z"), conclusion: "success" });
+  client.getWorkflowRunAttempt = async (id, attempt) => {
+    assert.equal(attempt, 1);
+    return failingRun(id, 1, "2026-11-30T01:00:00Z");
+  };
+  issues.push(legacyIncident(500));
+  await runCiDiagnostics({ client, event: eventFor({ ...succeeded(501, "2026-11-30T02:00:00Z"), pull_requests: [] }) });
+  assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/, "the success after the original failure counts");
+});
+
+test("a transient error resolving a legacy failure is retried, not recorded as unknown", async () => {
+  const { client, issues } = incidentTracker(() => []);
+  client.getWorkflowRun = async () => {
+    throw new Error("GET /actions/runs/500 failed (502): Bad Gateway");
+  };
+  issues.push(legacyIncident(500));
+  const body = issues[0].body;
+  await assert.rejects(
+    runCiDiagnostics({ client, event: eventFor({ ...failingRun(501, 1), conclusion: "success", pull_requests: [] }) }),
+    /\(502\)/,
+  );
+  assert.equal(issues[0].body, body);
+});
+
+test("a late failure with another fingerprint does not reset a related incident's recovery", async () => {
+  const succeeded = (id, at) => ({ ...failingRun(id, 1, at), conclusion: "success" });
+  let jobsFor = () => [{ name: "Tests", status: "completed", conclusion: "failure", html_url: "https://example.test/job", steps: [] }];
+  let siblings = [failingRun(100, 1, "2026-11-30T01:00:00Z"), succeeded(101, "2026-11-30T03:00:00Z")];
+  const { client, issues } = incidentTracker(() => siblings);
+  client.listWorkflowRunAttemptJobs = async () => jobsFor();
+  await runCiDiagnostics({ client, event: eventFor({ ...succeeded(101, "2026-11-30T03:00:00Z"), pull_requests: [] }) });
+  assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/);
+  // A different job failed at 02:00, but its result arrives only now.
+  jobsFor = () => [{ name: "Lint", status: "completed", conclusion: "failure", html_url: "https://example.test/job", steps: [] }];
+  siblings = [failingRun(90, 1, "2026-11-30T02:00:00Z")];
+  await runCiDiagnostics({ client, event: eventFor({ ...failingRun(90, 1, "2026-11-30T02:00:00Z"), pull_requests: [] }) });
+  assert.equal(issues.length, 2);
+  assert.match(issues[0].body, /Recovery streak \| 1 \/ 2/, "the related incident keeps its recovery");
+});
+
+test("the flaky label is added before the late failure is recorded", async () => {
+  const calls = [];
+  const succeeded = (id, at) => ({ ...failingRun(id, 1, at), conclusion: "success" });
+  let siblings = [failingRun(100, 1, "2026-11-30T03:00:00Z"), failingRun(110, 1, "2026-11-30T04:00:00Z"), succeeded(111, "2026-11-30T05:00:00Z")];
+  const { client, issues } = incidentTracker(() => siblings);
+  await runCiDiagnostics({ client, event: eventFor({ ...succeeded(111, "2026-11-30T05:00:00Z"), pull_requests: [] }) });
+  const update = client.updateIssue;
+  client.updateIssue = async (...args) => {
+    calls.push("body");
+    return update(...args);
+  };
+  client.addIssueLabels = async (number, names) => {
+    calls.push(`label:${names.join(",")}`);
+    issues[0].labels = [...issues[0].labels, ...names];
+  };
+  siblings = [failingRun(90, 1, "2026-11-30T01:00:00Z")];
+  await runCiDiagnostics({ client, event: eventFor({ ...failingRun(90, 1, "2026-11-30T01:00:00Z"), pull_requests: [] }) });
+  assert.deepEqual(calls, ["label:CI: Flaky", "body"]);
 });

@@ -10,7 +10,9 @@ import {
   parseIncidentState,
   renderDiagnosticsComment,
   ledgerHasSeen,
+  ledgerHasSeenFailure,
   newestRunPoint,
+  parseIncidentLedger,
   recordInLedger,
   renderIncidentBody,
   runKey,
@@ -131,11 +133,22 @@ function reusableIncident(issues, marker) {
 async function incidentState(client, body) {
   const state = parseIncidentState(body);
   if (state.legacyFailureId === undefined) return state;
+  // The run's latest attempt may be a rerun that finished later; use the
+  // newest attempt that failed. Only a missing run (404) leaves the time
+  // unknown; any other error propagates so the event is retried instead of
+  // recording `?` permanently.
   let time = null;
   try {
-    time = runPoint(await client.getWorkflowRun(state.legacyFailureId)).time;
-  } catch {
-    time = null;
+    const latest = await client.getWorkflowRun(state.legacyFailureId);
+    for (let attempt = latest.run_attempt || 1; attempt >= 1; attempt -= 1) {
+      const run = attempt === (latest.run_attempt || 1) ? latest : await client.getWorkflowRunAttempt(state.legacyFailureId, attempt);
+      if (["failure", "timed_out", "action_required"].includes(run.conclusion)) {
+        time = runPoint(run).time;
+        break;
+      }
+    }
+  } catch (error) {
+    if (!error.message.includes("(404)")) throw error;
   }
   const entries = state.ledger.entries.map((entry) => (entry.time === null && entry.kind === "f" ? { ...entry, time } : entry));
   const ledger = { ...state.ledger, entries };
@@ -162,7 +175,7 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
   const point = runPoint(run);
   // A failure is counted once, whatever order sweeps and redeliveries visit
   // it in; an already counted run changes nothing, including other incidents.
-  if (ledgerHasSeen(state.ledger, point)) return;
+  if (ledgerHasSeenFailure(state.ledger, point)) return;
   const ledger = recordInLedger(state.ledger, "f", point);
   const newest = newestRunPoint(state.ledger.entries);
   if (existing && newest && compareRunPoints(point, newest) < 0) {
@@ -174,11 +187,13 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
       existing.body.replace(/\| Occurrences \| \d+ \|/, `| Occurrences | ${occurrences} |`),
       ledger,
     );
-    await client.updateIssue(existing.number, { body });
+    // The label goes first: once the ledger records this run, a retry stops
+    // early and would never add it.
     if (occurrences >= config.incidents.flakyOccurrences) {
       const snapshot = (existing.labels || []).map((label) => label.name ?? label);
       await applyLabels(client, existing.number, snapshot, [...snapshot, config.incidents.flakyLabel]);
     }
+    await client.updateIssue(existing.number, { body });
     return;
   }
   const body = renderIncidentBody({
@@ -198,6 +213,10 @@ async function updateIncidentOnFailure(client, run, jobs, config) {
   if (state.occurrences + 1 >= config.incidents.flakyOccurrences) labels.push(config.incidents.flakyLabel);
   for (const issue of relatedIssues) {
     if (issue.number === existing?.number) continue;
+    // A failure that completed before runs this incident already counted does
+    // not reset its recovery.
+    const relatedNewest = newestRunPoint(parseIncidentLedger(issue.body)?.entries || []);
+    if (relatedNewest && compareRunPoints(point, relatedNewest) < 0) continue;
     const resetBody = issue.body.replace(recoveryPattern(config), `| Recovery streak | 0 / ${config.incidents.recoverySuccesses} |`);
     if (resetBody !== issue.body) await client.updateIssue(issue.number, { body: resetBody });
   }

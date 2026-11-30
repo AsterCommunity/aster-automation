@@ -163,6 +163,13 @@ export function incidentMarker(fingerprint, config) {
 // earliest.
 const LEDGER_PATTERN = /<!-- aster-automation-ledger: (-?\d+) \| ([^>]*?) ?-->/;
 const LEDGER_ENTRY = /^([fs]):(\d+\.\d+)@(\d+|\?)$/;
+
+// Whether a failure of `point` was already counted, including the legacy
+// sentinel `<id>.0` that stands for any attempt of the run.
+export function ledgerHasSeenFailure(ledger, point) {
+  const runId = point.key.split(".")[0];
+  return ledgerHasSeen(ledger, point) || ledger.entries.some((entry) => entry.kind === "f" && entry.key === `${runId}.0`);
+}
 const LEDGER_LIMIT = 200;
 
 export function runKey(run) {
@@ -225,12 +232,14 @@ export function parseIncidentState(body) {
   const verificationStatus = body.match(/\| Verification status \| ([^|]+) \|/)?.[1]?.trim() || "awaiting_verification";
   // An incident written before the ledger existed only knows its latest run
   // link; seed it as a counted failure with an unknown completion time so the
-  // first ledger write keeps it. `legacyFailureId` lets the caller resolve
-  // the real time.
+  // first ledger write keeps it. The failing attempt is unknown, so the key
+  // uses the sentinel attempt 0 ("some attempt of this run"); a failure of any
+  // attempt of that run is treated as counted, while a successful rerun still
+  // orders after it. `legacyFailureId` lets the caller resolve the real time.
   const legacyFailure = body.match(/\| Latest run \| \[open run\]\([^)]*\/runs\/(\d+)/)?.[1];
   const parsed = parseIncidentLedger(body);
   const ledger = parsed
-    ?? { floor: -1, entries: legacyFailure ? [{ kind: "f", key: `${legacyFailure}.1`, time: null }] : [] };
+    ?? { floor: -1, entries: legacyFailure ? [{ kind: "f", key: `${legacyFailure}.0`, time: null }] : [] };
   const legacyFailureId = !parsed && legacyFailure ? Number(legacyFailure) : undefined;
   const latestFailure = newestRunPoint(ledger.entries.filter((entry) => entry.kind === "f"));
   return { occurrences, recoveryStreak, verificationStatus, ledger, latestFailure, legacyFailureId };

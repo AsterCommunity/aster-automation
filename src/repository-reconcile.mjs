@@ -52,7 +52,7 @@ export async function reconcileTrackingIssues(client, pulls, config) {
     } else {
       next = next.filter((label) => ![config.linkedIssues.waitLabel, config.linkedIssues.inProgressLabel].includes(label));
     }
-    await applyLabels(client, number, labels, next);
+    await applyLabels(client, number, labels, next, { removeLast: [config.linkedIssues.waitLabel] });
     results.push({ issue: number, trackingPulls: pullNumbers, nativePulls: nativeOpen, hasOpenPull });
   }
   return results;
