@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `forge-adoption-issues` mode for AsterForge (AsterCommunity/AsterForge#122). After a release batch is published it reads the release plan and the changelog entries added since the previous release from the checkout, reads each subscriber's default-branch `Cargo.lock` through the API, and opens one adoption issue per affected subscriber with the outdated crates, the publish-age-override `cargo update` command, the breaking and behavior changes, and the clippy contract entries the new `aster_forge_db` version starts to require. A hidden per-repository, per-release marker makes reruns update the issue, a newer release links from older open adoption issues without closing them, and `dry-run: true` prints the issues without writing. Subscribers are configured in the new optional `forgeAdoption` section.
 - Shared clippy `disallowed-methods` contract for raw SeaORM transaction, locking and error-inspection entry points. Entries are gated by the AsterForge release that ships their replacement; `validate-repository` checks the managed `clippy.toml` block when `clippyContract` is configured, and `scripts/clippy-contract.ts sync` updates it.
 - `sync-clippy-contract` mode opens or refreshes a synchronization pull request for an out-of-date managed block, never resets a branch with an open pull request, and closes the pull request once the default branch is in sync.
 

@@ -162,10 +162,36 @@ function dashboard(value: unknown, path: string) {
   return value;
 }
 
+function requireRelativePath(value: unknown, path: string): string {
+  const relativePath = requireString(value, path);
+  if (isAbsolute(relativePath) || relativePath.split(/[\\/]/).includes("..")) throw new Error(`${path} must be repository-relative`);
+  return relativePath;
+}
+
 function clippyContract(value: unknown, path: string) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
-  field(value, "path", `${path}.path`, requireString);
-  if (isAbsolute(value.path) || value.path.split(/[\\/]/).includes("..")) throw new Error(`${path}.path must be repository-relative`);
+  field(value, "path", `${path}.path`, requireRelativePath);
+  return value;
+}
+
+// `owner/repo` with GitHub's allowed characters; also keeps the name safe to
+// embed in API paths and in the hidden issue marker.
+function requireRepository(value: unknown, path: string): string {
+  const repository = requireString(value, path);
+  if (!/^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/.test(repository)) throw new Error(`${path} must be owner/repo`);
+  return repository;
+}
+
+function forgeAdoption(value: unknown, path: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
+  field(value, "releasePlan", `${path}.releasePlan`, requireRelativePath);
+  field(value, "changelog", `${path}.changelog`, requireRelativePath);
+  field(value, "label", `${path}.label`, requireString);
+  field(value, "subscribers", `${path}.subscribers`, arrayOf(requireRepository));
+  if (value.subscribers.length === 0) throw new Error(`${path}.subscribers must list at least one repository`);
+  // GitHub compares repository names case-insensitively.
+  const names = value.subscribers.map((name) => name.toLowerCase());
+  if (new Set(names).size !== names.length) throw new Error(`${path}.subscribers must be unique`);
   return value;
 }
 
@@ -213,6 +239,7 @@ export function validateConfig(config: unknown) {
   const workflowNames = config.workflows.map((item) => item.name);
   if (new Set(workflowNames).size !== workflowNames.length) throw new Error("workflow names must be unique");
   optionalField(config, "clippyContract", "clippyContract", clippyContract);
+  optionalField(config, "forgeAdoption", "forgeAdoption", forgeAdoption);
   field(config, "diagnosticHints", "diagnosticHints", arrayOf(diagnosticHint));
   return config;
 }
@@ -235,6 +262,9 @@ export function validateConfig(config: unknown) {
  * - `dashboard`: milestone dashboard issue marker, title and milestones.
  * - `clippyContract` (optional): repository-relative path of the clippy.toml
  *   that must carry the managed block.
+ * - `forgeAdoption` (optional, AsterForge only): the release plan and
+ *   changelog paths, the label of adoption issues (it must already exist in
+ *   every subscriber) and the subscribed downstream repositories.
  * - `diagnosticHints`: case-insensitive patterns over failed job and step
  *   names, with the suggestion shown when one matches.
  */

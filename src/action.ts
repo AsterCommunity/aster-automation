@@ -9,6 +9,7 @@ import { appendFile, readFile } from "node:fs/promises";
 import { runCiDiagnostics } from "./ci-diagnostics.ts";
 import { syncClippyContractPull } from "./clippy-sync.ts";
 import { loadConfig } from "./config.ts";
+import { runForgeAdoption } from "./forge-adoption.ts";
 import { GitHubClient } from "./github-client.ts";
 import { decodeActionEvent } from "./github-types.ts";
 import { runPrAutomation } from "./pr-automation.ts";
@@ -27,6 +28,7 @@ const API_MODES = [
   "reconcile-repository",
   "milestone-dashboard",
   "sync-clippy-contract",
+  "forge-adoption-issues",
 ] as const;
 
 type OfflineMode = typeof OFFLINE_MODES[number];
@@ -43,6 +45,14 @@ function isApiMode(mode: string): mode is ApiMode {
 // The runner exposes `with:` inputs as `INPUT_<NAME>` with the name upper-cased.
 function input(name: string): string {
   return process.env[`INPUT_${name.toUpperCase()}`] || "";
+}
+
+// Boolean inputs follow the YAML spelling the workflow passes through.
+function booleanInput(name: string): boolean {
+  const value = input(name);
+  if (value === "" || value === "false") return false;
+  if (value === "true") return true;
+  throw new Error(`input ${name.toLowerCase()} must be true or false`);
 }
 
 function requireEnv(name: string): string {
@@ -82,6 +92,16 @@ async function runWithApi(mode: string, config: Awaited<ReturnType<typeof loadCo
       return updateMilestoneDashboard(client, config);
     case "sync-clippy-contract":
       return syncClippyContractPull({ client, workspace: requireEnv("GITHUB_WORKSPACE"), config, ref: process.env["GITHUB_REF"] });
+    case "forge-adoption-issues":
+      // The subscribers are other repositories, each reached with its own client.
+      return runForgeAdoption({
+        config,
+        workspace: requireEnv("GITHUB_WORKSPACE"),
+        repository: requireEnv("GITHUB_REPOSITORY"),
+        serverUrl: process.env["GITHUB_SERVER_URL"],
+        dryRun: booleanInput("DRY-RUN"),
+        clientFor: (repository) => new GitHubClient({ token: input("TOKEN"), repository, apiUrl: process.env["GITHUB_API_URL"] }),
+      });
     case "pr-readiness": {
       const number = Number(event.inputs?.pull_request_number || event.pull_request?.number);
       if (!Number.isInteger(number) || number <= 0) throw new Error("pr-readiness requires a positive pull_request_number");

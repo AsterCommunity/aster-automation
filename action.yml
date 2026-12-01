@@ -4,7 +4,7 @@ author: AsterCommunity
 
 inputs:
   mode:
-    description: "Operation to execute: pr-automation, ci-diagnostics, pr-readiness, reconcile-repository, milestone-dashboard, sync-clippy-contract, validate-config, or validate-repository"
+    description: "Operation to execute: pr-automation, ci-diagnostics, pr-readiness, reconcile-repository, milestone-dashboard, sync-clippy-contract, forge-adoption-issues, validate-config, or validate-repository"
     required: true
   token:
     description: GitHub token or GitHub App installation token
@@ -13,6 +13,10 @@ inputs:
     description: Repository-relative path to the versioned automation configuration
     required: false
     default: .github/aster-automation.json
+  dry-run:
+    description: "forge-adoption-issues only: when true, read and render the issues and print them without writing"
+    required: false
+    default: "false"
 
 runs:
   using: node24

@@ -123,6 +123,11 @@ export interface GitHubApi {
   resetBranchRef(branch: string, sha: string): Promise<unknown>;
   /** A file at `ref`, or null when it does not exist. */
   getFile(path: string, ref: string): Promise<ContentFile | null>;
+  /**
+   * The text of a file at `ref`, or null when it does not exist. Unlike
+   * {@link getFile} it is not limited to the 1 MB of inlined base64 content.
+   */
+  getFileText(path: string, ref: string): Promise<string | null>;
   /** Creates or replaces a file with one commit on `body.branch`. */
   putFile(path: string, body: PutFileRequest): Promise<unknown>;
   createPull(body: PullRequestRequest): Promise<PullReference>;
@@ -392,6 +397,22 @@ export class GitHubClient implements GitHubApi {
     const url = this.repoPath(`/contents/${contentsPath(path)}?ref=${encodeURIComponent(ref)}`);
     const payload = await this.requestOptional("GET", url);
     return payload === null ? null : decodeContentFile(payload, url);
+  }
+
+  async getFileText(path: string, ref: string): Promise<string | null> {
+    const url = this.repoPath(`/contents/${contentsPath(path)}?ref=${encodeURIComponent(ref)}`);
+    // The raw media type returns the file itself for files up to 100 MB,
+    // where the JSON representation omits the content above 1 MB.
+    const response = await fetch(`${this.apiUrl}${url}`, {
+      method: "GET",
+      headers: { ...this.headers, Accept: "application/vnd.github.raw+json" },
+    });
+    // The status is checked directly rather than through `requestOptional`,
+    // so absence is not inferred from an error message.
+    if (response.status === 404) return null;
+    const text = await response.text();
+    if (!response.ok) throw new Error(`GET ${url} failed (${response.status}): ${text}`);
+    return text;
   }
 
   putFile(path: string, body: PutFileRequest): Promise<unknown> {

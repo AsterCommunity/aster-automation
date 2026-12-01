@@ -13,6 +13,8 @@ The production identity should be an organization-owned GitHub App named `AsterC
 | Pull requests | Read and write | Pull request metadata and comments |
 | Metadata | Read | GitHub App baseline permission |
 
+`forge-adoption-issues` runs in AsterForge but writes to the subscribed downstream repositories, so its token is created with `owner` and `repositories` naming those subscribers and only `contents: read` and `issues: write`. The App installation must cover every subscriber.
+
 Administration, workflows, secrets, members, deployments, and contents write are outside the contract.
 
 The App still does not receive merge, review-dismissal, workflow-write, or contents-write authority. Readiness checks and release dashboards publish facts; GitHub rulesets and maintainers enforce merge and release policy.
