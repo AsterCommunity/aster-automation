@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "entries": [
+    { "crate": "aster_forge_db", "features": ["test-support", "database-container-tests"], "since": "0.1.0-alpha.6" }
+  ]
+}

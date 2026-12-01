@@ -18,8 +18,8 @@
 
 import { spawnSync } from "node:child_process";
 
-import { compareVersions, loadClippyContract, lockedPackages, parseVersion } from "./clippy-contract.ts";
-import type { ClippyContract, ClippyContractEntry, LockedPackage } from "./clippy-contract.ts";
+import { compareVersions, loadClippyContract, lockedPackages, packageSpec, parseVersion } from "./clippy-contract.ts";
+import type { ClippyContract, ClippyContractEntry } from "./clippy-contract.ts";
 import type { AutomationConfig } from "./config.ts";
 import { arrayOf, field } from "./decode.ts";
 import { errorMessage } from "./github-client.ts";
@@ -267,16 +267,6 @@ export interface LockedCrate {
   version: string;
   /** `cargo update -p` specs of the registry copies older than `version`. */
   specs: string[];
-}
-
-// The shortest package ID spec Cargo resolves to exactly this copy. Every
-// copy of the name counts, git and path ones included: a bare name is only
-// unambiguous for a single copy, `name@version` only when no other copy has
-// that version, and otherwise the source must be named as well.
-function packageSpec(name: string, copy: LockedPackage, all: readonly LockedPackage[]): string {
-  if (all.length === 1) return name;
-  if (all.filter((entry) => entry.version === copy.version).length === 1) return `${name}@${copy.version}`;
-  return `${copy.source}#${name}@${copy.version}`;
 }
 
 /**

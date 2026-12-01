@@ -142,6 +142,30 @@ test("repository contract runs the opt-in message classification guard", async (
   }
 });
 
+test("repository contract runs the opt-in test-only feature guard on the configured manifest", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  const fixtures = fileURLToPath(new URL("fixtures", import.meta.url));
+  try {
+    cpSync(join(fixtures, "repository", "vendor"), join(workspace, "vendor"), { recursive: true });
+    cpSync(join(fixtures, "test-only-features-violation"), join(workspace, "rust"), { recursive: true });
+    writeFileSync(join(workspace, "rust", ".cargo", "config.toml"), "[source.crates-io]\nreplace-with = \"vendored\"\n\n[source.vendored]\ndirectory = \"../vendor\"\n");
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).testOnlyFeatures, null);
+    const guarded = { ...minimal, testOnlyFeatureGuard: { manifestPath: "rust/Cargo.toml" } };
+    await assert.rejects(
+      validateRepositoryContract({ workspace, config: guarded }),
+      /test-only features reach a shipping build .*\nviolation: aster_forge_db 0\.1\.0-alpha\.6 feature "test-support" via violation\/default -> violation v0\.1\.0 -> aster_forge_db\/test-support$/s,
+    );
+    // The root has no Cargo.toml.
+    await assert.rejects(validateRepositoryContract({ workspace, config: { ...minimal, testOnlyFeatureGuard: {} } }), /cargo metadata failed/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 // The same layout the Self-test workflow gives the action on a real runner.
 test("the committed fixture repository satisfies the contract", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "aster-automation-fixture-"));
@@ -155,6 +179,13 @@ test("the committed fixture repository satisfies the contract", async () => {
     assert.equal(result.deadPathPatterns, 0);
     assert.deepEqual(result.mutableActionPins, []);
     assert.deepEqual(result.messageClassification, { outcome: "validated_message_classification", files: 1, allowed: 1 });
+    assert.deepEqual(result.testOnlyFeatures, {
+      outcome: "validated_test_only_features",
+      members: 1,
+      excluded: [],
+      checked: [{ crate: "aster_forge_db", version: "0.1.0-alpha.6", local: false, spec: "aster_forge_db", features: ["test-support", "database-container-tests"] }],
+      skipped: [],
+    });
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

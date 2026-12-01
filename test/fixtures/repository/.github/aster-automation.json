@@ -60,5 +60,6 @@
   "diagnosticHints": [],
   "messageClassificationGuard": {
     "paths": ["src/**/*.rs"]
-  }
+  },
+  "testOnlyFeatureGuard": {}
 }

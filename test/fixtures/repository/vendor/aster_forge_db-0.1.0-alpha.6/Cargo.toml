@@ -1,0 +1,10 @@
+[package]
+name = "aster_forge_db"
+version = "0.1.0-alpha.6"
+edition = "2021"
+description = "Stand-in for the published crate: only its features matter to the guard"
+
+[features]
+default = []
+database-container-tests = ["test-support"]
+test-support = []

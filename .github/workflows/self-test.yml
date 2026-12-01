@@ -51,7 +51,21 @@ jobs:
           cp -R action/test/fixtures/repository/. .
           git init -q
           git add .github src
+      # The runner image provides cargo; the fixture's crates.io dependency
+      # comes from its vendored directory source, so nothing is downloaded.
       - name: Run the action from the checkout against the fixture
         uses: ./action
         with:
           mode: validate-repository
+      - name: Run the test-only feature guard against a violating workspace
+        id: violation
+        continue-on-error: true
+        uses: ./action
+        with:
+          mode: check-test-only-features
+          manifest-path: action/test/fixtures/test-only-features-violation/Cargo.toml
+      - name: Require the guard to reject the violation
+        if: steps.violation.outcome != 'failure'
+        run: |
+          echo "::error::check-test-only-features accepted test-support in a normal dependency"
+          exit 1

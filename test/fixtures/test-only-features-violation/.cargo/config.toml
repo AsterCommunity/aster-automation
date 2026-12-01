@@ -1,0 +1,6 @@
+# Shares the vendored registry of the repository fixture.
+[source.crates-io]
+replace-with = "vendored"
+
+[source.vendored]
+directory = "../repository/vendor"

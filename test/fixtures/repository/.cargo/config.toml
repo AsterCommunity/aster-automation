@@ -1,0 +1,6 @@
+# The fixture's crates.io dependencies resolve offline from vendor/.
+[source.crates-io]
+replace-with = "vendored"
+
+[source.vendored]
+directory = "vendor"

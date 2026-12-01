@@ -97,6 +97,20 @@
         }
       }
     },
+    "testOnlyFeatureGuard": {
+      "type": "object",
+      "description": "Opt-in check that no shipping workspace member enables a test-only crate feature of contracts/test-only-features.json in its normal (non-dev) feature graph; needs cargo on the runner. See the README's Test-only feature guard section",
+      "additionalProperties": false,
+      "properties": {
+        "manifestPath": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative root Cargo.toml of the workspace; defaults to Cargo.toml" },
+        "exclude": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Package names of workspace members that do not ship, such as a publish = false test-helper crate; each must be a workspace member",
+          "items": { "$ref": "#/$defs/nonEmptyString" }
+        }
+      }
+    },
     "forgeAdoption": {
       "type": "object",
       "description": "AsterForge only: opt-in downstream repositories that get an adoption issue after a release batch is published (forge-adoption-issues mode)",

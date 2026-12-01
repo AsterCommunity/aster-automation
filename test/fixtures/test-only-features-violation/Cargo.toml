@@ -1,0 +1,9 @@
+[package]
+name = "violation"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# A normal dependency on a test-only feature: the guard must reject it.
+[dependencies]
+aster_forge_db = { version = "=0.1.0-alpha.6", features = ["test-support"] }
