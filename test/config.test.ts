@@ -43,6 +43,7 @@ test("testOnlyFeatureGuard takes an optional repository-relative manifest and un
   assert.deepEqual(validateConfig(withGuard({})).testOnlyFeatureGuard, {});
   assert.deepEqual(validateConfig(withGuard({ manifestPath: "rust/Cargo.toml", exclude: ["helper"] })).testOnlyFeatureGuard, { manifestPath: "rust/Cargo.toml", exclude: ["helper"] });
   assert.throws(() => validateConfig(withGuard(true)), /testOnlyFeatureGuard must be an object/);
+  assert.throws(() => validateConfig(withGuard({ manifestpath: "rust/Cargo.toml" })), /testOnlyFeatureGuard has unknown fields: manifestpath/);
   assert.throws(() => validateConfig(withGuard({ manifestPath: "/abs/Cargo.toml" })), /testOnlyFeatureGuard\.manifestPath must be repository-relative/);
   assert.throws(() => validateConfig(withGuard({ exclude: "helper" })), /testOnlyFeatureGuard\.exclude must be an array of non-empty strings/);
   assert.throws(() => validateConfig(withGuard({ exclude: ["a", "a"] })), /testOnlyFeatureGuard\.exclude must be unique/);

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { errorMessage } from "../src/github-client.ts";
@@ -78,9 +81,18 @@ test("the contract applies to workspace copies always and to registry copies fro
     skipped: [{ crate: "aster_forge_db", features: ["test-support", "database-container-tests"], reason: "locked 0.1.0-alpha.5, below 0.1.0-alpha.6" }],
   });
   assert.deepEqual(applicableCopies(contract, lock("0.1.0-alpha.7")).checked, [
-    { crate: "aster_forge_db", version: "0.1.0-alpha.7", local: false, features: ["test-support", "database-container-tests"] },
+    { crate: "aster_forge_db", version: "0.1.0-alpha.7", local: false, spec: "aster_forge_db", features: ["test-support", "database-container-tests"] },
   ]);
-  // AsterForge's own member may lag behind a release that adds an entry.
+  // Copies of one version from two sources are told apart by their source.
+  const registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+  const git = "source = \"git+https://github.com/AsterCommunity/AsterForge#abc\"\n";
+  assert.deepEqual(applicableCopies(contract, `${lock("0.1.0-alpha.7", registry)}\n${lock("0.1.0-alpha.7", git).replace("version = 4\n\n", "")}\n${lock("0.1.0-alpha.6").replace("version = 4\n\n", "")}`).checked.map((copy) => copy.spec), [
+    "registry+https://github.com/rust-lang/crates.io-index#aster_forge_db@0.1.0-alpha.7",
+    "git+https://github.com/AsterCommunity/AsterForge#abc#aster_forge_db@0.1.0-alpha.7",
+    "aster_forge_db@0.1.0-alpha.6",
+  ]);
+  // A path dependency outside the workspace, such as a project patched to an
+  // AsterForge checkout, is the crate's current source as well.
   assert.equal(applicableCopies(contract, lock("0.1.0-alpha.1", "")).checked[0]?.local, true);
   const unknown = validateTestOnlyFeatureContract({ version: 1, entries: [{ crate: "not_locked", features: ["x"], since: "1.0.0" }] });
   assert.deepEqual(applicableCopies(unknown, lock("0.1.0-alpha.7")), { checked: [], skipped: [{ crate: "not_locked", features: ["x"], reason: "not in Cargo.lock" }] });
@@ -95,6 +107,8 @@ test("the effective resolver follows the workspace, the package and the edition"
   assert.equal(effectiveResolver("[package]\nname = \"a\"\nedition = \"2018\"\nresolver = \"2\"\n"), 2);
   assert.equal(effectiveResolver("[workspace]\nresolver = '2' # pinned\n\n[package]\nedition = \"2024\"\n"), 2);
   assert.equal(effectiveResolver("[workspace.package]\nedition = \"2024\"\n\n[package]\nname = \"a\"\nedition.workspace = true\n"), 3);
+  assert.equal(effectiveResolver("[workspace.package]\nedition = \"2024\" # shared\n\n[package]\nname = \"a\"\nedition.workspace = true # inherit\n"), 3);
+  assert.equal(effectiveResolver("[workspace.package]\nedition = \"2024\"\n\n[package]\nname = \"a\"\nedition = { workspace = true } # inherit\n"), 3);
   assert.equal(effectiveResolver("[workspace.package]\nedition = \"2021\"\n\n[package]\nname = \"a\"\nedition = { workspace = true }\n\n[[bin]]\nresolver = \"9\"\n"), 2);
 });
 
@@ -144,7 +158,7 @@ test("a feature enabled only through dev-dependencies passes", async () => {
     outcome: "validated_test_only_features",
     members: 1,
     excluded: [],
-    checked: [{ crate: "aster_forge_db", version: "0.1.0-alpha.6", local: false, features: ["test-support", "database-container-tests"] }],
+    checked: [{ crate: "aster_forge_db", version: "0.1.0-alpha.6", local: false, spec: "aster_forge_db", features: ["test-support", "database-container-tests"] }],
     skipped: [],
   });
 });
@@ -231,7 +245,7 @@ test("in the crate's own workspace, dev-dependency use passes and a normal depen
     [db, { name: "aster_forge_audit", manifest: "[dependencies]\naster_forge_db = { path = \"../aster_forge_db\" }\n\n[dev-dependencies]\naster_forge_db = { path = \"../aster_forge_db\", features = [\"database-container-tests\"] }\n" }],
     { registry: [] },
   );
-  assert.deepEqual(dev.checked, [{ crate: "aster_forge_db", version: "0.1.0", local: true, features: ["test-support", "database-container-tests"] }]);
+  assert.deepEqual(dev.checked, [{ crate: "aster_forge_db", version: "0.1.0", local: true, spec: "aster_forge_db", features: ["test-support", "database-container-tests"] }]);
   const message = await guardError(
     [db, { name: "aster_forge_audit", manifest: "[dependencies]\naster_forge_db = { path = \"../aster_forge_db\", features = [\"test-support\"] }\n" }],
     { registry: [] },
@@ -258,5 +272,28 @@ test("the guard rejects resolver 1, unknown exclusions, a missing lockfile and a
     await assert.rejects(checkTestOnlyFeatures({ manifestPath: join(root, "Cargo.toml"), contract }), /cargo tree failed \(exit \d+\): .*--locked/s);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("check-test-only-features needs no automation configuration", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "aster-automation-standalone-"));
+  const action = fileURLToPath(new URL("../src/action.ts", import.meta.url));
+  const violation = fileURLToPath(new URL("fixtures/test-only-features-violation/Cargo.toml", import.meta.url));
+  const run = (manifest: string) => execFileSync(process.execPath, [action], {
+    env: { ...process.env, GITHUB_WORKSPACE: workspace, GITHUB_STEP_SUMMARY: "", INPUT_MODE: "check-test-only-features", "INPUT_MANIFEST-PATH": manifest },
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    assert.throws(() => run(violation), (error: unknown) => {
+      assert.match(String(Reflect.get(Object(error), "stderr")), /violation: aster_forge_db 0\.1\.0-alpha\.6 feature "test-support"/);
+      return true;
+    });
+    assert.throws(() => run(""), (error: unknown) => {
+      assert.match(String(Reflect.get(Object(error), "stderr")), /requires the manifest-path input/);
+      return true;
+    });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
   }
 });

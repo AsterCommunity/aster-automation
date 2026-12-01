@@ -20,7 +20,7 @@ import { reconcileRepository, updateMilestoneDashboard } from "./repository-reco
 import { checkTestOnlyFeatures } from "./test-only-features.ts";
 
 /** Modes that only read the checkout and need no token or event. */
-const OFFLINE_MODES = ["validate-config", "validate-repository", "check-test-only-features"] as const;
+const OFFLINE_MODES = ["validate-config", "validate-repository"] as const;
 
 /** Modes that call the GitHub API for the triggering event. */
 const API_MODES = [
@@ -69,13 +69,6 @@ async function runOffline(mode: OfflineMode, config: Awaited<ReturnType<typeof l
       return { outcome: "validated_config" };
     case "validate-repository":
       return validateRepositoryContract({ workspace: requireEnv("GITHUB_WORKSPACE"), config });
-    case "check-test-only-features": {
-      // A workspace that exists only during the job, such as a generated
-      // template, so the path may lie outside the checkout.
-      const manifestPath = input("MANIFEST-PATH");
-      if (!manifestPath) throw new Error("check-test-only-features requires the manifest-path input");
-      return checkTestOnlyFeatures({ manifestPath: resolve(requireEnv("GITHUB_WORKSPACE"), manifestPath) });
-    }
   }
 }
 
@@ -119,13 +112,25 @@ async function runWithApi(mode: string, config: Awaited<ReturnType<typeof loadCo
   }
 }
 
-const mode = input("MODE");
-const config = await loadConfig({
-  workspace: process.env["GITHUB_WORKSPACE"],
-  configPath: input("CONFIG-PATH") || ".github/aster-automation.json",
-});
+// Checks a workspace that exists only during the job, such as a generated
+// template, so the path may lie outside the checkout, and the caller needs no
+// automation configuration.
+function checkManifest(): ReturnType<typeof checkTestOnlyFeatures> {
+  const manifestPath = input("MANIFEST-PATH");
+  if (!manifestPath) throw new Error("check-test-only-features requires the manifest-path input");
+  return checkTestOnlyFeatures({ manifestPath: resolve(requireEnv("GITHUB_WORKSPACE"), manifestPath) });
+}
 
-const result = isOfflineMode(mode) ? await runOffline(mode, config) : await runWithApi(mode, config);
+async function run(mode: string): Promise<unknown> {
+  if (mode === "check-test-only-features") return checkManifest();
+  const config = await loadConfig({
+    workspace: process.env["GITHUB_WORKSPACE"],
+    configPath: input("CONFIG-PATH") || ".github/aster-automation.json",
+  });
+  return isOfflineMode(mode) ? runOffline(mode, config) : runWithApi(mode, config);
+}
+
+const result = await run(input("MODE"));
 
 process.stdout.write(`${JSON.stringify(result)}\n`);
 const summary = process.env["GITHUB_STEP_SUMMARY"];

@@ -25,7 +25,7 @@ import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 
-import { compareVersions, lockedPackages, parseVersion } from "./clippy-contract.ts";
+import { compareVersions, lockedPackages, packageSpec, parseVersion } from "./clippy-contract.ts";
 import { arrayOf, field, isUnknownArray, string } from "./decode.ts";
 
 /** README section describing the rule; included in every report. */
@@ -139,7 +139,8 @@ export function effectiveResolver(manifest: string): number {
       continue;
     }
     const pair = /^([A-Za-z0-9_.-]+)\s*=\s*(.*)$/.exec(line);
-    if (pair && current) current.set(pair[1] ?? "", pair[2] ?? "");
+    // A trailing comment ends the value; these values never contain `#`.
+    if (pair && current) current.set(pair[1] ?? "", (pair[2] ?? "").replace(/\s*#.*$/, ""));
   }
   const text = (value: string | undefined): string | undefined => /^(["'])([^"']*)\1/.exec(value ?? "")?.[2];
   const fromWorkspace = (value: string | undefined): boolean => value !== undefined && /^\{\s*workspace\s*=\s*true\s*\}/.test(value);
@@ -314,8 +315,15 @@ export interface CheckedCopy {
   crate: string;
   /** Locked version. */
   version: string;
-  /** True for a member of the checked workspace. */
+  /**
+   * True for a path copy (no `source` in Cargo.lock): a workspace member, as
+   * in AsterForge itself, or a path dependency, as in a project patched to an
+   * AsterForge checkout. Both are the crate's current source, whose version
+   * may lag behind the release that adds an entry.
+   */
   local: boolean;
+  /** The package ID spec that selects exactly this copy. */
+  spec: string;
   features: string[];
 }
 
@@ -327,9 +335,9 @@ export interface SkippedEntry {
 }
 
 /**
- * The locked copies the contract applies to and the entries it skips. A
- * workspace member copy (AsterForge itself) always applies; a registry or git
- * copy applies from the entry's `since`.
+ * The locked copies the contract applies to and the entries it skips. A path
+ * copy (a workspace member or path dependency, see {@link CheckedCopy.local})
+ * always applies; a registry or git copy applies from the entry's `since`.
  */
 export function applicableCopies(contract: TestOnlyFeatureContract, lock: string): { checked: CheckedCopy[]; skipped: SkippedEntry[] } {
   const checked = new Map<string, CheckedCopy>();
@@ -346,10 +354,10 @@ export function applicableCopies(contract: TestOnlyFeatureContract, lock: string
       skipped.push({ crate: entry.crate, features: entry.features, reason: `locked ${versions}, below ${entry.since}` });
     }
     for (const copy of applies) {
-      const key = `${entry.crate}@${copy.version}`;
-      const known = checked.get(key) ?? { crate: entry.crate, version: copy.version, local: copy.local, features: [] };
+      const spec = packageSpec(entry.crate, copy, copies);
+      const known = checked.get(spec) ?? { crate: entry.crate, version: copy.version, local: copy.local, spec, features: [] };
       known.features = [...new Set([...known.features, ...entry.features])];
-      checked.set(key, known);
+      checked.set(spec, known);
     }
   }
   return { checked: [...checked.values()], skipped };
@@ -416,7 +424,7 @@ export async function checkTestOnlyFeatures({ manifestPath, exclude = [], contra
       "--all-features",
       "--target", "all",
       "--edges", "features,normal",
-      "--invert", `${copy.crate}@${copy.version}`,
+      "--invert", copy.spec,
       "--prefix", "depth",
       "--color", "never",
     ]);

@@ -51,7 +51,7 @@ Supported modes:
 - `milestone-dashboard`
 - `sync-clippy-contract` — from a scheduled default-branch run, opens or refreshes the `aster-automation/clippy-contract` pull request when the managed `clippy.toml` block is out of date, and closes it once the default branch is in sync
 - `forge-adoption-issues` — AsterForge only: run after a release batch is published, from a full-history checkout of the release commit. For every repository in `forgeAdoption.subscribers` whose default-branch `Cargo.lock` locks an older version of a published crate, opens one adoption issue (or updates the one for this release) listing those crates old → new, the `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p ...` command, the breaking and behavior changes, the clippy contract entries the new `aster_forge_db` version starts to require, and the other changelog entries of the batch; older adoption issues that are still open get one comment linking the new one. Set `dry-run: true` to print the issues without writing
-- `check-test-only-features` — runs the [test-only feature guard](#test-only-feature-guard) on the workspace whose root `Cargo.toml` is the `manifest-path` input (absolute or relative to `GITHUB_WORKSPACE`), with every member shipping; for workspaces that exist only during the job, such as a project generated from a template
+- `check-test-only-features` — runs the [test-only feature guard](#test-only-feature-guard) on the workspace whose root `Cargo.toml` is the `manifest-path` input (absolute or relative to `GITHUB_WORKSPACE`), with every member shipping; for workspaces that exist only during the job, such as a project generated from a template. It reads no automation configuration
 - `validate-config`
 - `validate-repository` — additionally rejects path patterns in `labels.rules` and `workflows` that match no tracked file, so renamed or deleted directories cannot silently disable labels and CI triggers
 - `validate-repository` — additionally requires every `workflows` rule to describe exactly when its workflow runs for a pull request; see [Workflow rules](#workflow-rules)
@@ -131,9 +131,9 @@ Enable the guard in `validate-repository`:
 }
 ```
 
-Both fields are optional; `{}` checks the workspace of the root `Cargo.toml` with every member shipping. `exclude` lists, by package name, members that never ship, such as a `publish = false` crate of test helpers; each must be a workspace member, and a new member ships until it is excluded. Excluding a member removes it as a starting point, not from the graph: a shipping member that depends on it normally still fails.
+Both fields are optional; `{}` checks the workspace of the root `Cargo.toml` with every member shipping; unknown fields are rejected. `exclude` lists, by package name, members that never ship, such as a `publish = false` crate of test helpers; each must be a workspace member, and a new member ships until it is excluded. Excluding a member removes it as a starting point, not from the graph: a shipping member that depends on it normally still fails.
 
-For every locked copy of a listed crate the contract applies to (its own workspace member always, a registry or git copy from `since`; a crate that is not in `Cargo.lock` is skipped), the guard asks Cargo for the inverted feature graph of the shipping members with normal edges only, every feature of every shipping member and every target platform:
+For every locked copy of a listed crate the contract applies to (a path copy always: a workspace member, as in AsterForge, or a path dependency, as in a project patched to an AsterForge checkout, both the current source whose version may lag behind the release that adds an entry; a registry or git copy from `since`; a crate that is not in `Cargo.lock` is skipped; copies of one version from different sources are selected by source), the guard asks Cargo for the inverted feature graph of the shipping members with normal edges only, every feature of every shipping member and every target platform:
 
 ```bash
 cargo tree --locked --workspace [--exclude <member> ...] --all-features --target all \

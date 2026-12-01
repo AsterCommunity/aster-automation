@@ -183,7 +183,7 @@ test("the committed fixture repository satisfies the contract", async () => {
       outcome: "validated_test_only_features",
       members: 1,
       excluded: [],
-      checked: [{ crate: "aster_forge_db", version: "0.1.0-alpha.6", local: false, features: ["test-support", "database-container-tests"] }],
+      checked: [{ crate: "aster_forge_db", version: "0.1.0-alpha.6", local: false, spec: "aster_forge_db", features: ["test-support", "database-container-tests"] }],
       skipped: [],
     });
   } finally {

@@ -190,6 +190,19 @@ export function lockedPackages(lockSource: string, crate: string): LockedPackage
 }
 
 /**
+ * The shortest package ID spec Cargo resolves to exactly this copy. Every
+ * copy of the name counts, git and path ones included: a bare name is only
+ * unambiguous for a single copy, `name@version` only when no other copy has
+ * that version, and otherwise the source must be named as well (a path copy
+ * has no source in Cargo.lock and keeps `name@version`).
+ */
+export function packageSpec(name: string, copy: LockedPackage, all: readonly LockedPackage[]): string {
+  if (all.length === 1) return name;
+  if (copy.source === undefined || all.filter((entry) => entry.version === copy.version).length === 1) return `${name}@${copy.version}`;
+  return `${copy.source}#${name}@${copy.version}`;
+}
+
+/**
  * Registry versions of `crate` in ascending order. Several can coexist; the
  * contract follows the oldest, because only entry points replaceable in every
  * linked copy can be disallowed.

@@ -183,6 +183,9 @@ function messageClassificationGuard(value: unknown, path: string) {
 
 function testOnlyFeatureGuard(value: unknown, path: string) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
+  // A misspelt key would silently check the default workspace instead.
+  const unknown = Object.keys(value).filter((key) => key !== "manifestPath" && key !== "exclude");
+  if (unknown.length > 0) throw new Error(`${path} has unknown fields: ${unknown.join(", ")}`);
   optionalField(value, "manifestPath", `${path}.manifestPath`, requireRelativePath);
   optionalField(value, "exclude", `${path}.exclude`, (exclude: unknown, excludePath: string): string[] => {
     const names = requireStringArray(exclude, excludePath);
