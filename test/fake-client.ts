@@ -54,6 +54,7 @@ function defaults(): FakeBase {
     createBranchRef: missing("createBranchRef"),
     resetBranchRef: missing("resetBranchRef"),
     getFile: missing("getFile"),
+    getFileText: missing("getFileText"),
     putFile: missing("putFile"),
     createPull: missing("createPull"),
     updatePull: missing("updatePull"),

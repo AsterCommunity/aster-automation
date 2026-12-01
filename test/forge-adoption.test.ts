@@ -146,10 +146,10 @@ function fakeRepo({ lock: lockSource = null, issues = [], comments = {}, branch 
   const withLabels = (issue: Issue): Issue => ({ ...issue, labels: labels.final(issue.number).map((name) => ({ name })) });
   const client = {
     getRepository: async () => ({ default_branch: branch }),
-    getFile: async (path: string, ref: string) => {
+    getFileText: async (path: string, ref: string) => {
       assert.equal(path, "Cargo.lock");
       assert.equal(ref, branch);
-      return lockSource === null ? null : { type: "file", encoding: "base64", path, content: Buffer.from(lockSource).toString("base64") };
+      return lockSource;
     },
     listIssues: async (state?: string, names?: string[]) => {
       assert.equal(state, "all");
@@ -341,7 +341,7 @@ test("relevance compares every locked registry copy with the published version",
   // A newer release line is not outdated; an older copy next to it is.
   assert.equal(crateUpdates(lock({ aster_forge_db: "0.2.0" }), crates).outdated.length, 0);
   assert.deepEqual(crateUpdates(lock({ aster_forge_db: ["0.2.0", "0.1.0-alpha.4"] }), crates).outdated, [
-    { name: "aster_forge_db", locked: ["0.1.0-alpha.4", "0.2.0"], version: "0.1.0-alpha.6" },
+    { name: "aster_forge_db", locked: ["0.1.0-alpha.4", "0.2.0"], version: "0.1.0-alpha.6", specs: ["aster_forge_db@0.1.0-alpha.4"] },
   ]);
   // Git copies are not registry releases.
   assert.deepEqual(crateUpdates('[[package]]\nname = "aster_forge_db"\nversion = "0.1.0-alpha.1"\nsource = "git+https://github.com/AsterCommunity/AsterForge#abc"\n', crates).locked, []);
@@ -512,7 +512,7 @@ test("an API failure in one subscriber fails the run after the others are proces
   const acme = fakeRepo({ lock: outdated });
   const failing = {
     ...ygg.client,
-    getFile: async () => {
+    getFileText: async () => {
       throw new Error("GET /repos/AsterCommunity/AsterYggdrasil/contents/Cargo.lock failed (403): Resource not accessible by integration");
     },
   } satisfies AdoptionClient;
@@ -559,6 +559,24 @@ test("a crate locked in several copies is updated by version spec", () => {
   assert.match(issue.body, /\| `aster_forge_db` \| `0\.1\.0-alpha\.4`, `0\.2\.0` \| `0\.1\.0-alpha\.6` \|/);
 });
 
+test("git and path copies of the same name make the spec name the version or the source", () => {
+  const crates = [{ name: "aster_forge_db", version: "0.1.0-alpha.6" }];
+  const gitCopy = (version: string) => `[[package]]\nname = "aster_forge_db"\nversion = "${version}"\nsource = "git+https://github.com/AsterCommunity/AsterForge#abc"\n`;
+  const pathCopy = (version: string) => `[[package]]\nname = "aster_forge_db"\nversion = "${version}"\n`;
+  const specs = (source: string) => crateUpdates(source, crates).outdated.flatMap((crate) => crate.specs);
+  // One registry copy next to a git copy of another version: the bare name is ambiguous.
+  assert.deepEqual(specs(`${lock({ aster_forge_db: "0.1.0-alpha.5" })}\n${gitCopy("0.1.0-alpha.9")}`), ["aster_forge_db@0.1.0-alpha.5"]);
+  // The same version from git (or a path): only the source tells them apart.
+  assert.deepEqual(specs(`${lock({ aster_forge_db: "0.1.0-alpha.5" })}\n${gitCopy("0.1.0-alpha.5")}`), [
+    "registry+https://github.com/rust-lang/crates.io-index#aster_forge_db@0.1.0-alpha.5",
+  ]);
+  assert.deepEqual(specs(`${lock({ aster_forge_db: "0.1.0-alpha.5" })}\n${pathCopy("0.1.0-alpha.5")}`), [
+    "registry+https://github.com/rust-lang/crates.io-index#aster_forge_db@0.1.0-alpha.5",
+  ]);
+  // A single registry copy keeps the bare name.
+  assert.deepEqual(specs(lock({ aster_forge_db: "0.1.0-alpha.5" })), ["aster_forge_db"]);
+});
+
 test("a body too long for GitHub links the changelog instead of quoting it", () => {
   const long = (title: string, impact: string) => `- **${title}${impact}** — ${"x".repeat(MAX_ISSUE_BODY / 2)}\n`;
   const content = {
@@ -577,7 +595,7 @@ test("a body too long for GitHub links the changelog instead of quoting it", () 
   assert.ok(impactHeavy.body.length <= MAX_ISSUE_BODY);
   assert.match(impactHeavy.body, /## Breaking and behavior changes\n\nOmitted here/);
   // A long batch keeps the title short.
-  const many = renderAdoptionIssue({ ...content, release: release(), outdated: ["a", "b", "c", "d"].map((name) => ({ name: `aster_forge_${name}`, locked: ["0.1.0"], version: "0.2.0" })) });
+  const many = renderAdoptionIssue({ ...content, release: release(), outdated: ["a", "b", "c", "d"].map((name) => ({ name: `aster_forge_${name}`, locked: ["0.1.0"], version: "0.2.0", specs: [`aster_forge_${name}`] })) });
   assert.equal(many.title, "chore(deps): adopt AsterForge release bbbbbbb (aster_forge_a 0.2.0, aster_forge_b 0.2.0 and 2 more crates)");
 });
 

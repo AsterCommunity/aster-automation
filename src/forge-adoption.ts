@@ -19,12 +19,11 @@
 import { spawnSync } from "node:child_process";
 
 import { compareVersions, loadClippyContract, lockedPackages, parseVersion } from "./clippy-contract.ts";
-import type { ClippyContract, ClippyContractEntry } from "./clippy-contract.ts";
+import type { ClippyContract, ClippyContractEntry, LockedPackage } from "./clippy-contract.ts";
 import type { AutomationConfig } from "./config.ts";
 import { arrayOf, field } from "./decode.ts";
 import { errorMessage } from "./github-client.ts";
 import type { GitHubApi } from "./github-client.ts";
-import { contentFileText } from "./github-types.ts";
 import type { Issue } from "./github-types.ts";
 
 /** GitHub rejects issue bodies longer than this many characters. */
@@ -266,6 +265,18 @@ export interface LockedCrate {
   locked: string[];
   /** The published version. */
   version: string;
+  /** `cargo update -p` specs of the registry copies older than `version`. */
+  specs: string[];
+}
+
+// The shortest package ID spec Cargo resolves to exactly this copy. Every
+// copy of the name counts, git and path ones included: a bare name is only
+// unambiguous for a single copy, `name@version` only when no other copy has
+// that version, and otherwise the source must be named as well.
+function packageSpec(name: string, copy: LockedPackage, all: readonly LockedPackage[]): string {
+  if (all.length === 1) return name;
+  if (all.filter((entry) => entry.version === copy.version).length === 1) return `${name}@${copy.version}`;
+  return `${copy.source}#${name}@${copy.version}`;
 }
 
 /**
@@ -276,10 +287,12 @@ export interface LockedCrate {
  */
 export function crateUpdates(lock: string, crates: readonly PlannedCrate[]): { locked: LockedCrate[]; outdated: LockedCrate[] } {
   const locked = crates.flatMap(({ name, version }) => {
-    const versions = lockedPackages(lock, name).filter((entry) => entry.registry).map((entry) => entry.version).sort(compareVersions);
-    return versions.length > 0 ? [{ name, locked: versions, version }] : [];
+    const all = lockedPackages(lock, name);
+    const registry = all.filter((entry) => entry.registry).sort((left, right) => compareVersions(left.version, right.version));
+    const specs = registry.filter((entry) => compareVersions(entry.version, version) < 0).map((entry) => packageSpec(name, entry, all));
+    return registry.length > 0 ? [{ name, locked: registry.map((entry) => entry.version), version, specs }] : [];
   });
-  const outdated = locked.filter((crate) => crate.locked.some((version) => compareVersions(version, crate.version) < 0));
+  const outdated = locked.filter((crate) => crate.specs.length > 0);
   return { locked, outdated };
 }
 
@@ -387,12 +400,7 @@ function renderBody(content: AdoptionContent, detail: ChangelogDetail): string {
   ];
   const other = release.entries.filter((entry) => entry.impact === null);
   const omitted = `Omitted here to stay within GitHub's issue size limit; see [${release.changelog}](${changelogUrl}).`;
-  // A crate locked in several copies needs a `name@version` spec per outdated
-  // copy, or Cargo rejects the bare name as ambiguous.
-  const specs = outdated.flatMap((crate) => crate.locked.length === 1
-    ? [`-p ${crate.name}`]
-    : crate.locked.filter((version) => compareVersions(version, crate.version) < 0).map((version) => `-p ${crate.name}@${version}`));
-  const command = `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update ${specs.join(" ")}`;
+  const command = `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update ${outdated.flatMap((crate) => crate.specs.map((spec) => `-p ${spec}`)).join(" ")}`;
   const source = release.previousRevision === undefined
     ? `Other entries of the \`[Unreleased]\` section of [${release.changelog}](${changelogUrl}).`
     : `Other entries added to [${release.changelog}](${changelogUrl}) since the previous release ${release.repository}@${release.previousRevision}.`;
@@ -466,7 +474,7 @@ export function renderAdoptionIssue(content: AdoptionContent): AdoptionIssue {
 export type AdoptionClient = Pick<
   GitHubApi,
   | "getRepository"
-  | "getFile"
+  | "getFileText"
   | "listIssues"
   | "listIssueComments"
   | "createIssue"
@@ -579,8 +587,8 @@ async function linkEarlier(
 async function adoptInRepository(repository: string, client: AdoptionClient, options: PublishAdoptionOptions): Promise<SubscriberResult> {
   const { release, settings, contract, dryRun, serverUrl } = options;
   const branch = (await client.getRepository()).default_branch;
-  const lock = contentFileText(await client.getFile("Cargo.lock", branch));
-  if (lock === undefined) return { repository, outcome: "no_lockfile" };
+  const lock = await client.getFileText("Cargo.lock", branch);
+  if (lock === null) return { repository, outcome: "no_lockfile" };
   const { locked, outdated } = crateUpdates(lock, release.crates);
   if (locked.length === 0) return { repository, outcome: "no_locked_crate" };
   if (outdated.length === 0) return { repository, outcome: "up_to_date" };

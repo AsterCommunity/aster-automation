@@ -166,6 +166,8 @@ export interface LockedPackage {
   local: boolean;
   /** True for a copy resolved from a registry (`registry+` or `sparse+` source), not git or a path. */
   registry: boolean;
+  /** The `source` value, such as `registry+https://...`; undefined for a workspace member. */
+  source: string | undefined;
 }
 
 /**
@@ -181,7 +183,7 @@ export function lockedPackages(lockSource: string, crate: string): LockedPackage
     const version = /^version\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
     const source = /^source\s*=\s*"([^"]*)"\s*$/m.exec(block)?.[1];
     if (name === crate && version) {
-      packages.push({ version, local: !/^source\s*=/m.test(block), registry: /^(?:registry|sparse)\+/.test(source ?? "") });
+      packages.push({ version, local: !/^source\s*=/m.test(block), registry: /^(?:registry|sparse)\+/.test(source ?? ""), source });
     }
   }
   return packages;

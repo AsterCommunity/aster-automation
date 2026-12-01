@@ -42,3 +42,21 @@ test("a workflow_dispatch event without inputs is decoded", () => {
   assert.equal(event.inputs, null);
   assert.throws(() => decodeActionEvent({ inputs: { pull_request_number: true } }, "event"), /pull_request_number must be a string or a number/);
 });
+
+test("file text is read with the raw media type, so files over 1 MB are not truncated", async (t) => {
+  const large = "x".repeat(2 * 1024 * 1024);
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(large, { status: 200 }));
+  const client = new GitHubClient({ token: "token", repository: "AsterCommunity/AsterDrive" });
+  assert.equal(await client.getFileText("Cargo.lock", "master"), large);
+  const [url, init] = fetch.mock.calls[0]?.arguments ?? [];
+  assert.equal(url, "https://api.github.com/repos/AsterCommunity/AsterDrive/contents/Cargo.lock?ref=master");
+  assert.equal(new Headers(init?.headers).get("Accept"), "application/vnd.github.raw+json");
+});
+
+test("a missing file is null and any other failure throws with its status", async (t) => {
+  const responses = [new Response('{"message":"Not Found"}', { status: 404 }), new Response("Resource not accessible by integration", { status: 403 })];
+  t.mock.method(globalThis, "fetch", async () => responses.shift() ?? assert.fail("unexpected request"));
+  const client = new GitHubClient({ token: "token", repository: "AsterCommunity/AsterDrive" });
+  assert.equal(await client.getFileText("Cargo.lock", "master"), null);
+  await assert.rejects(client.getFileText("Cargo.lock", "master"), /GET \/repos\/AsterCommunity\/AsterDrive\/contents\/Cargo\.lock\?ref=master failed \(403\): Resource not accessible/);
+});
