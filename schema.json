@@ -82,6 +82,23 @@
       "properties": {
         "path": { "$ref": "#/$defs/nonEmptyString" }
       }
+    },
+    "forgeAdoption": {
+      "type": "object",
+      "description": "AsterForge only: opt-in downstream repositories that get an adoption issue after a release batch is published (forge-adoption-issues mode)",
+      "required": ["releasePlan", "changelog", "label", "subscribers"],
+      "additionalProperties": false,
+      "properties": {
+        "releasePlan": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative path of release-plan.json" },
+        "changelog": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative path of the workspace changelog" },
+        "label": { "$ref": "#/$defs/nonEmptyString", "description": "Existing label in every subscriber, applied to adoption issues and used to find them again" },
+        "subscribers": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9-]+/(?!\\.\\.?$)[A-Za-z0-9._-]+$" }
+        }
+      }
     }
   },
   "$defs": {

@@ -402,6 +402,20 @@ export function decodeContentFile(value: unknown, path: string) {
 /** A repository contents response. */
 export type ContentFile = ReturnType<typeof decodeContentFile>;
 
+/**
+ * The text of a contents response.
+ *
+ * @param file - A `GitHubApi.getFile` result; null when the file does not exist.
+ * @returns The UTF-8 text, or undefined when the file does not exist.
+ * @throws Error when the path is not a file or the content is not inlined as
+ *   base64 (GitHub omits it for files larger than 1 MB).
+ */
+export function contentFileText(file: ContentFile | null): string | undefined {
+  if (!file) return undefined;
+  if (file.type !== "file" || file.encoding !== "base64" || file.content === undefined) throw new Error(`unexpected contents response for ${file.path}`);
+  return Buffer.from(file.content, "base64").toString("utf8");
+}
+
 // Dispatch inputs are strings, or numbers when the caller declares a number
 // input; both are converted with `Number` by the entry points.
 function stringOrNumber(value: unknown, path: string): string | number {

@@ -17,6 +17,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - Superseded-head cleanup and closed pull request recovery that terminate abandoned pending gates across the full PR history.
 - Configuration validation without runtime dependencies or generated bundles.
 - A shared clippy `disallowed-methods` contract that keeps raw SeaORM transaction, locking and error-inspection entry points behind their AsterForge replacements, gated by the locked `aster_forge_db` version.
+- Adoption issues in opt-in downstream repositories after an AsterForge release batch is published, one per repository and batch, with the crates to update, the upgrade command, breaking changes and the clippy contract entries the update starts to require.
 
 ## Trust boundary
 
@@ -47,10 +48,41 @@ Supported modes:
 - `reconcile-repository`
 - `milestone-dashboard`
 - `sync-clippy-contract` — from a scheduled default-branch run, opens or refreshes the `aster-automation/clippy-contract` pull request when the managed `clippy.toml` block is out of date, and closes it once the default branch is in sync
+- `forge-adoption-issues` — AsterForge only: run after a release batch is published, from a full-history checkout of the release commit. For every repository in `forgeAdoption.subscribers` whose default-branch `Cargo.lock` locks an older version of a published crate, opens one adoption issue (or updates the one for this release) listing those crates old → new, the `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p ...` command, the breaking and behavior changes, the clippy contract entries the new `aster_forge_db` version starts to require, and the other changelog entries of the batch; older adoption issues that are still open get one comment linking the new one. Set `dry-run: true` to print the issues without writing
 - `validate-config`
 - `validate-repository` — additionally rejects path patterns in `labels.rules` and `workflows` that match no tracked file, so renamed or deleted directories cannot silently disable labels and CI triggers
 
 - `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the `aster_forge_db` version in `Cargo.lock`; run `node scripts/clippy-contract.ts sync <repository>` from the pinned revision to update it
+
+### Forge adoption issues
+
+AsterForge lists its opt-in downstream repositories in `forgeAdoption`:
+
+```json
+"forgeAdoption": {
+  "releasePlan": "release-plan.json",
+  "changelog": "CHANGELOG.md",
+  "label": "Dependencies",
+  "subscribers": ["AsterCommunity/AsterDrive", "AsterCommunity/AsterYggdrasil", "AsterCommunity/AsterACME"]
+}
+```
+
+- The batch is the release plan's `publish_order` at the checked-out commit, which must be the commit that last changed the plan. Its full SHA identifies the batch.
+- The batch's changelog entries are the top-level bullets in `[Unreleased]` (or in a section the previous release did not have) that the changelog at the previous release commit (the one before it that changed the plan) does not contain. AsterForge keeps one workspace changelog and cuts `[Unreleased]` some time after a release, so this is what tells two published batches apart. Entries whose bold title (or `###` heading) says `breaking` or `behavior` are called out first; bare `#123` references are qualified with the AsterForge repository.
+- A subscriber is skipped when its default branch has no root `Cargo.lock`, locks none of the batch's crates from a registry, or already locks the published versions. Only the outdated crates are listed and updated.
+- The clippy delta lists the bundled contract's entries whose `since` the published `aster_forge_db` reaches and the oldest locked one does not.
+- Each issue starts with `<!-- forge-adoption: <owner/repo> <release SHA> -->`. Issues are found by listing the configured label (open and closed) and reading that marker, so the label must already exist in every subscriber and stay on the issue. A rerun rewrites only the title and body of an open issue and leaves a closed one alone; a newer release comments `<!-- forge-adoption-superseded-by: <owner/repo> <release SHA> -->` once on every older open adoption issue and never closes it.
+- Subscribers are processed independently. If any fails, the run fails after the others are done and names each failure; every write is idempotent, so rerunning the job completes the rest.
+- The token needs `issues: write` and `contents: read` on every subscriber, and nothing on AsterForge itself: the release is read from the checkout.
+
+Locally, a dry run against a release commit (with any token that can read the subscribers):
+
+```bash
+echo '{}' > /tmp/event.json
+env INPUT_MODE=forge-adoption-issues INPUT_DRY-RUN=true INPUT_TOKEN="$(gh auth token)" \
+  GITHUB_WORKSPACE="$PWD" GITHUB_REPOSITORY=AsterCommunity/AsterForge GITHUB_EVENT_PATH=/tmp/event.json \
+  node /path/to/aster-automation/src/action.ts
+```
 
 See [migration](docs/migration.md) and [GitHub App identity](docs/github-app.md) for the complete workflow shape.
 
