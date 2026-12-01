@@ -28,11 +28,12 @@
  *   or passing the text to an `infer*` / `classify*` function.
  *
  * Test code is skipped: files under a `tests` or `test_support` directory,
- * `tests.rs`, `*_tests.rs` and `test_support.rs` files, items annotated with
- * `#[cfg(test)]`, `#[cfg(all(test, …))]` or a `#[…test]` attribute (inline
- * `mod x { … }` blocks, functions and impls), files declared by an annotated
- * `mod x;` (resolved like rustc, honouring `#[path]`), the modules those files
- * declare, and files starting with `#![cfg(test)]`.
+ * `tests.rs`, `*_tests.rs` and `test_support.rs` files, files starting with
+ * `#![cfg(test)]`, items whose attributes require a test build (a `cfg` that
+ * needs `test`, or a `#[…test]` attribute), and files only test code
+ * declares (a test-only `mod x;`, resolved like rustc and honouring
+ * `#[path]`, or any `mod` in a test file). A production declaration keeps a
+ * file in the scan.
  *
  * An exception is a plain line comment
  * `// aster-allow(message-classification): <reason>` on a line of the
@@ -268,9 +269,47 @@ export function isTestPath(path: string): boolean {
   return file === "tests.rs" || file === "test_support.rs" || file.endsWith("_tests.rs");
 }
 
-// `#[cfg(test)]`, `#[cfg(all(test, …))]` (without `not(test)`), and
-// `#[test]` / `#[tokio::test]` / `#[sqlx::test(…)]`.
-const TEST_ATTRIBUTE = /#\s*\[\s*(?:cfg\s*\(\s*(?:test|all\s*\((?![^\]]*\bnot\s*\(\s*test\b)[^\]]*\btest\b[^\]]*\))\s*\)|(?:[A-Za-z_]\w*\s*::\s*)*test(?:\s*\([^\]]*\))?)\s*\]/g;
+// Splits `a, b(c, d), e` at its top-level commas.
+function topLevelArguments(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let current = "";
+  for (const char of text) {
+    if (char === "(" || char === "[") depth += 1;
+    else if (char === ")" || char === "]") depth -= 1;
+    if (char === "," && depth === 0) {
+      parts.push(current.trim());
+      current = "";
+    } else {
+      current += char;
+    }
+  }
+  if (current.trim() !== "") parts.push(current.trim());
+  return parts;
+}
+
+// Whether a `cfg` predicate can only hold in a test build: `test`, an `all`
+// with a test-only argument, or an `any` whose arguments all are.
+function cfgRequiresTest(predicate: string): boolean {
+  const text = predicate.trim();
+  if (text === "test") return true;
+  const call = /^(all|any)\s*\(([\s\S]*)\)$/.exec(text);
+  if (!call) return false;
+  const args = topLevelArguments(call[2] ?? "");
+  return call[1] === "all" ? args.some(cfgRequiresTest) : args.length > 0 && args.every(cfgRequiresTest);
+}
+
+/**
+ * Whether an attribute (`[…]`, without the `#`) makes its item test-only:
+ * a `cfg` that requires `test`, or a test attribute such as `test`,
+ * `tokio::test` or `sqlx::test(…)`.
+ */
+export function isTestAttribute(attribute: string): boolean {
+  const body = attribute.trim().replace(/^\[/, "").replace(/\]$/, "").trim();
+  if (/^(?:[A-Za-z_]\w*\s*::\s*)*test(?:\s*\([\s\S]*\))?$/.test(body)) return true;
+  const cfg = /^cfg\s*\(([\s\S]*)\)$/.exec(body);
+  return cfg !== null && cfgRequiresTest(cfg[1] ?? "");
+}
 
 /** Test-only regions of one file and the modules it declares. */
 interface ModuleLayout {
@@ -300,24 +339,29 @@ function moduleLayout(file: string, source: string, code: string): ModuleLayout 
   const testRanges: [number, number][] = [];
   const modules: ModuleLayout["modules"] = [];
   const testFile = /^\s*#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/.test(code);
-  for (const match of code.matchAll(TEST_ATTRIBUTE)) {
-    const start = match.index;
-    let cursor = start + match[0].length;
-    let pathAttribute: string | undefined;
-    // Skip further attributes on the same item, remembering `#[path = "…"]`.
-    for (;;) {
-      const rest = /^\s*#\s*\[/.exec(code.slice(cursor, cursor + 200));
-      if (!rest) break;
-      const open = cursor + rest[0].length - 1;
-      const close = closingBracket(code, open);
-      const attribute = /^\[\s*path\s*=\s*"([^"]*)"\s*\]$/.exec(source.slice(open, close));
-      if (attribute) pathAttribute = attribute[1];
-      cursor = close;
+  // Outer attributes, grouped when only whitespace separates them, so a
+  // `#[path]` before or after `#[cfg(test)]` belongs to the same item.
+  const groups: { start: number; end: number; test: boolean; path: string | undefined }[] = [];
+  for (const match of code.matchAll(/#\s*\[/g)) {
+    const open = match.index + match[0].length - 1;
+    const close = closingBracket(code, open);
+    const test = isTestAttribute(code.slice(open, close));
+    const path = /^\[\s*path\s*=\s*"([^"]*)"\s*\]$/.exec(source.slice(open, close))?.[1];
+    const previous = groups.at(-1);
+    if (previous && previous.end <= match.index && code.slice(previous.end, match.index).trim() === "") {
+      previous.end = close;
+      previous.test ||= test;
+      previous.path ??= path;
+    } else if (!previous || previous.end <= match.index) {
+      groups.push({ start: match.index, end: close, test, path });
     }
+  }
+  const declared = new Set<number>();
+  for (const group of groups) {
     // The item ends at its body's closing brace or at a top-level `;`.
     let depth = 0;
     let end = code.length;
-    for (let index = cursor; index < code.length; index += 1) {
+    for (let index = group.end; index < code.length; index += 1) {
       const char = code[index];
       if (char === "(" || char === "[") depth += 1;
       else if (char === ")" || char === "]") depth -= 1;
@@ -326,17 +370,20 @@ function moduleLayout(file: string, source: string, code: string): ModuleLayout 
         break;
       } else if (depth === 0 && char === ";") {
         end = index + 1;
-        const declaration = /^\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;$/.exec(code.slice(cursor, end));
-        if (declaration?.[1]) modules.push({ candidates: moduleCandidates(file, declaration[1], pathAttribute), test: true });
+        const declaration = /^(\s*(?:pub(?:\s*\([^)]*\))?\s+)?)mod\s+([A-Za-z_]\w*)\s*;$/.exec(code.slice(group.end, end));
+        if (declaration?.[2]) {
+          declared.add(group.end + (declaration[1] ?? "").length);
+          modules.push({ candidates: moduleCandidates(file, declaration[2], group.path), test: group.test });
+        }
         break;
       }
     }
-    testRanges.push([start, end]);
+    if (group.test) testRanges.push([group.start, end]);
   }
   for (const match of code.matchAll(/(?<![\w])mod\s+([A-Za-z_]\w*)\s*;/g)) {
-    const name = match[1] ?? "";
-    if (testRanges.some(([from, to]) => match.index >= from && match.index < to)) continue;
-    modules.push({ candidates: moduleCandidates(file, name, undefined), test: false });
+    if (declared.has(match.index)) continue;
+    const test = testRanges.some(([from, to]) => match.index >= from && match.index < to);
+    modules.push({ candidates: moduleCandidates(file, match[1] ?? "", undefined), test });
   }
   return { testRanges, testFile, modules };
 }
@@ -354,6 +401,7 @@ const LITERAL_START = String.raw`(?:[bc]?r#*|[bc])?"`;
 const EQUALS_LITERAL = new RegExp(String.raw`^\s*(==|!=)\s*${LITERAL_START}`);
 const EQUALS_ANY = /^\s*(==|!=)(?!=)\s*/;
 const LITERAL_EQUALS = /"#*\s*(==|!=)\s*$/;
+const ANY_EQUALS = /(?<![=!<>])(==|!=)\s*$/;
 
 /** A rendered-text expression: where it starts and ends and what it is. */
 interface RenderedText {
@@ -373,7 +421,8 @@ function renderedTexts(source: string, code: string): RenderedText[] {
   const add = (start: number, end: number, form: string, certain = true): void => {
     texts.push({ start, end, form, certain });
   };
-  for (const match of code.matchAll(new RegExp(String.raw`(?<![\w])${ERROR_NAME}\s*\.\s*to_string\s*\(\s*\)`, "g"))) {
+  // The receiver path is part of the expression (`self.last_error.to_string()`).
+  for (const match of code.matchAll(new RegExp(String.raw`(?<![\w.])(?:[A-Za-z_]\w*\s*\.\s*)*${ERROR_NAME}\s*\.\s*to_string\s*\(\s*\)`, "g"))) {
     add(match.index, match.index + match[0].length, ".to_string()");
   }
   for (const match of code.matchAll(/\.\s*(?:unwrap_err\s*\(\s*\)|expect_err\s*\([^()]*\))\s*\.\s*to_string\s*\(\s*\)/g)) {
@@ -425,13 +474,53 @@ function renderedTexts(source: string, code: string): RenderedText[] {
         }
       }
     }
+    // A later `let name` or `name = …` rebinds the name; uses after it are
+    // not this text (conservatively, even when an inner block shadows it).
+    const rebind = new RegExp(String.raw`(?<![\w.])(?:let\s+(?:mut\s+)?${name}(?![\w])|${name}\s*=(?!=))`, "g");
+    rebind.lastIndex = valueEnd;
+    const rebound = rebind.exec(code);
+    const until = rebound ? Math.min(scopeEnd, rebound.index) : scopeEnd;
     const use = new RegExp(String.raw`(?<![\w.])${name}(?![\w])(?!\s*[(!])`, "g");
     use.lastIndex = valueEnd;
-    for (let found = use.exec(code); found && found.index < scopeEnd; found = use.exec(code)) {
+    for (let found = use.exec(code); found && found.index < until; found = use.exec(code)) {
       bound.push({ start: found.index, end: found.index + name.length, form: `${name} (bound to ${text.form})`, certain: text.certain });
     }
   }
   return [...texts, ...bound];
+}
+
+// Whether `matches!` patterns (before any `if` guard) contain a string literal.
+function patternsHaveLiteral(patterns: string): boolean {
+  const guard = /(?<![\w])if(?![\w])/.exec(patterns);
+  return new RegExp(LITERAL_START).test(guard ? patterns.slice(0, guard.index) : patterns);
+}
+
+// Whether any arm pattern of the `match` body opening at `open` contains a
+// string literal. Arms end at a top-level `,` or at the block that is their body.
+function matchArmsHaveLiteral(code: string, open: number): boolean {
+  const close = closingBracket(code, open);
+  let depth = 0;
+  let armStart = open + 1;
+  let inBody = false;
+  for (let index = open + 1; index < close - 1; index += 1) {
+    const char = code[index];
+    if (char === "(" || char === "[" || char === "{") depth += 1;
+    else if (char === ")" || char === "]" || char === "}") {
+      depth -= 1;
+      if (depth === 0 && char === "}" && inBody) {
+        inBody = false;
+        armStart = index + 1;
+      }
+    } else if (depth === 0 && char === "=" && code[index + 1] === ">" && !inBody) {
+      if (patternsHaveLiteral(code.slice(armStart, index))) return true;
+      inBody = true;
+      index += 1;
+    } else if (depth === 0 && char === "," && inBody) {
+      inBody = false;
+      armStart = index + 1;
+    }
+  }
+  return false;
 }
 
 function collapse(text: string): string {
@@ -490,13 +579,24 @@ function findingsIn(file: string, source: string, code: string, lineOf: (offset:
       record(literalStart < 0 ? text.start : literalStart, text.start, converted, `"…" ${reversed[1]} ${text.form}`);
       continue;
     }
-    const macro = /matches!\s*\(\s*$/.exec(before);
-    if (macro && new RegExp(String.raw`^\s*,\s*${LITERAL_START}`).test(after)) {
-      record(text.start - macro[0].length, text.start, converted, `matches!(${text.form}, "…")`);
+    const reversedAny = text.certain ? ANY_EQUALS.exec(before) : null;
+    if (reversedAny) {
+      const lineStart = code.lastIndexOf("\n", text.start) + 1;
+      record(lineStart, text.start, converted, `… ${reversedAny[1]} ${text.form}`);
       continue;
     }
+    const macro = /matches!\s*\(\s*$/.exec(before);
+    if (macro && /^\s*,/.test(after)) {
+      const close = closingBracket(code, text.start - macro[0].length + macro[0].indexOf("("));
+      const patterns = code.slice(converted + (after.indexOf(",") + 1), close - 1);
+      if (patternsHaveLiteral(patterns)) {
+        record(text.start - macro[0].length, text.start, close, `matches!(${text.form}, "…")`);
+        continue;
+      }
+    }
     const matchExpression = /(?<![\w])match\s+$/.exec(before);
-    if (matchExpression && new RegExp(String.raw`^\s*\{\s*${LITERAL_START}`).test(after)) {
+    const open = /^\s*\{/.exec(after);
+    if (matchExpression && open && matchArmsHaveLiteral(code, converted + open[0].length - 1)) {
       record(text.start - matchExpression[0].length, text.start, converted, `match ${text.form} { "…" }`);
       continue;
     }
@@ -600,36 +700,43 @@ export function scanRustSource(file: string, source: string, testFile = false): 
 /**
  * Scans the given files and applies their markers.
  *
- * @param files - Repository-relative Rust paths with their contents.
+ * @param files - Repository-relative Rust paths with their contents; every
+ *   tracked Rust file, so module declarations outside the scope are seen.
+ * @param inScope - Which of them to check and report.
  */
-export function scanRustFiles(files: readonly { path: string; source: string }[]): MessageClassificationReport {
-  // Files declared by a test-only `mod x;`, and every module they declare, are test code.
+export function scanRustFiles(
+  files: readonly { path: string; source: string }[],
+  inScope: (path: string) => boolean = () => true,
+): MessageClassificationReport {
+  // Module declarations are read from every file, so a test-only `mod x;` in
+  // a file outside the scope still marks `x.rs` as test code.
   const layouts = new Map(files.map(({ path, source }) => {
     const { code } = sanitizeRust(source);
     return [path, moduleLayout(path, source, code)] as const;
   }));
-  const testFiles = new Set(files.filter(({ path }) => isTestPath(path) || layouts.get(path)?.testFile).map(({ path }) => path));
-  for (const layout of layouts.values()) {
-    for (const module of layout.modules) if (module.test) for (const candidate of module.candidates) testFiles.add(candidate);
-  }
-  for (let changed = true; changed;) {
-    changed = false;
+  const base = files.filter(({ path }) => isTestPath(path) || layouts.get(path)?.testFile).map(({ path }) => path);
+  // A file is test code when only test code declares it: a test-only
+  // `mod x;`, or any `mod x;` in a test file. One production declaration
+  // keeps it in the scan. Repeated until stable, as test files declare more.
+  let testFiles = new Set(base);
+  for (let round = 0; round <= files.length; round += 1) {
+    const testDeclared = new Set<string>();
+    const productionDeclared = new Set<string>();
     for (const [path, layout] of layouts) {
-      if (!testFiles.has(path)) continue;
       for (const module of layout.modules) {
-        for (const candidate of module.candidates) {
-          if (!testFiles.has(candidate)) {
-            testFiles.add(candidate);
-            changed = true;
-          }
-        }
+        const target = module.test || testFiles.has(path) ? testDeclared : productionDeclared;
+        for (const candidate of module.candidates) target.add(candidate);
       }
     }
+    const next = new Set([...base, ...[...testDeclared].filter((candidate) => !productionDeclared.has(candidate))]);
+    if (next.size === testFiles.size && [...next].every((path) => testFiles.has(path))) break;
+    testFiles = next;
   }
-  const report: MessageClassificationReport = { files: files.length, findings: [], allowed: [], emptyReasons: [], unusedMarkers: [] };
+  const scoped = files.filter(({ path }) => inScope(path));
+  const report: MessageClassificationReport = { files: scoped.length, findings: [], allowed: [], emptyReasons: [], unusedMarkers: [] };
   const strip = ({ file, line, form, snippet }: LocatedFinding): MessageClassificationFinding => ({ file, line, form, snippet });
   const stripMarker = ({ file, line, reason, uses }: LocatedMarker): MessageClassificationMarker => ({ file, line, reason, uses });
-  for (const { path, source } of files) {
+  for (const { path, source } of scoped) {
     const { findings, markers, covered } = scanRustSource(path, source, testFiles.has(path));
     for (const finding of findings) (covered.has(finding) ? report.allowed : report.findings).push(strip(finding));
     for (const marker of markers) {
@@ -667,9 +774,8 @@ export async function validateMessageClassification({ workspace, patterns, track
   const matchers = patterns.map((pattern) => ({ pattern, regex: globToRegex(pattern) }));
   const dead = matchers.filter(({ regex }) => !rust.some((file) => regex.test(file))).map(({ pattern }) => pattern);
   if (dead.length > 0) throw new Error(`messageClassificationGuard paths match no tracked Rust files: ${dead.join(", ")}`);
-  const selected = rust.filter((file) => matchers.some(({ regex }) => regex.test(file)));
-  const files = await Promise.all(selected.map(async (path) => ({ path, source: await readFile(join(workspace, path), "utf8") })));
-  const report = scanRustFiles(files);
+  const files = await Promise.all(rust.map(async (path) => ({ path, source: await readFile(join(workspace, path), "utf8") })));
+  const report = scanRustFiles(files, (path) => matchers.some(({ regex }) => regex.test(path)));
   const problems = messageClassificationProblems(report);
   if (problems.length > 0) {
     throw new Error(`message classification guard failed (${MESSAGE_CLASSIFICATION_RULE_URL}):\n${problems.join("\n")}`);

@@ -564,3 +564,68 @@ fn b(c: char, err: &Error) -> bool { c == '\'' && err.to_string().contains("y") 
 `);
   assert.deepEqual(lines(report).map((line) => line.split(":")[1]), ["2", "3"]);
 });
+
+test("cfg predicates are test-only only when they require test", () => {
+  const report = scan(String.raw`
+#[cfg(all(any(test, feature = "runtime"), unix))]
+fn a(error: &Error) -> bool { error.to_string().contains("a") }
+
+#[cfg(any(test, all(test, unix)))]
+fn b(error: &Error) -> bool { error.to_string().contains("b") }
+
+#[cfg(all(unix, test))]
+fn c(error: &Error) -> bool { error.to_string().contains("c") }
+`);
+  assert.deepEqual(lines(report).map((line) => line.split(":")[1]), ["3"]);
+});
+
+test("every match arm and matches! pattern is checked for literals", () => {
+  const report = scan(String.raw`
+fn a(error: &AsterError) -> bool {
+    match error.message() {
+        value if value.is_empty() => false,
+        CONSTANT => { true }
+        "429" => true,
+        _ => false,
+    }
+}
+fn b(error: &AsterError) -> bool { matches!(error.message(), value if value == "x") }
+fn c(error: &AsterError) -> bool { matches!(error.message(), PREFIX | OTHER) }
+fn d(error: &AsterError) -> bool {
+    match error.message() {
+        CONSTANT => true,
+        _ => matches!(other, "x"),
+    }
+}
+`);
+  assert.deepEqual(lines(report).map((line) => line.split(":")[1]), ["3"]);
+});
+
+test("field receivers, reversed comparisons and rebinding of rendered text", () => {
+  const report = scan(String.raw`
+fn a(&self) -> bool {
+    let rendered = self.last_error.to_string();
+    rendered.contains("429")
+}
+fn b(error: &AsterError, expected: &str) -> bool { expected == error.message() }
+fn c(error: &Error) -> bool {
+    let rendered = error.to_string();
+    let rendered = "ready";
+    rendered.contains("ready")
+}
+`);
+  assert.deepEqual(lines(report).map((line) => line.split(":")[1]), ["4", "6"]);
+});
+
+test("test-only module resolution keeps production references and reads files outside the scope", () => {
+  const classify = "pub fn f(error: &Error) -> bool { error.to_string().contains(\"x\") }\n";
+  const report = scanRustFiles([
+    { path: "src/lib.rs", source: "mod shared;\n#[cfg(test)]\n#[path = \"shared.rs\"]\nmod test_shared;\n#[path = \"support.rs\"]\n#[cfg(test)]\nmod fixtures;\n#[cfg(test)]\n#[path = \"support/helper.rs\"]\nmod helper;\n" },
+    { path: "src/shared.rs", source: classify },
+    { path: "src/support.rs", source: classify },
+    { path: "src/fixtures.rs", source: classify },
+    { path: "src/support/helper.rs", source: classify },
+  ], (path) => path !== "src/lib.rs");
+  assert.equal(report.files, 4);
+  assert.deepEqual(lines(report), ["src/shared.rs:1", "src/fixtures.rs:1"]);
+});
