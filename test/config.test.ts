@@ -37,3 +37,12 @@ test("label colors must be six-digit hex strings, not values that stringify to o
   assert.throws(() => validateConfig(withColor(123456)), /label Extra must have a six-digit color/);
   assert.equal(validateConfig(withColor("123456")).labels.definitions["Extra"]?.color, "123456");
 });
+
+test("messageClassificationGuard requires repository-relative path patterns", () => {
+  const withGuard = (guard: unknown) => ({ ...config, messageClassificationGuard: guard });
+  assert.deepEqual(validateConfig(withGuard({ paths: ["src/**/*.rs"] })).messageClassificationGuard?.paths, ["src/**/*.rs"]);
+  assert.throws(() => validateConfig(withGuard([])), /messageClassificationGuard must be an object/);
+  assert.throws(() => validateConfig(withGuard({ paths: [] })), /messageClassificationGuard\.paths must list at least one pattern/);
+  assert.throws(() => validateConfig(withGuard({ paths: ["../src/**/*.rs"] })), /messageClassificationGuard\.paths\[0\] must be repository-relative/);
+  assert.throws(() => validateConfig(withGuard({ paths: [""] })), /must be a non-empty string/);
+});

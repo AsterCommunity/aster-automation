@@ -83,6 +83,20 @@
         "path": { "$ref": "#/$defs/nonEmptyString" }
       }
     },
+    "messageClassificationGuard": {
+      "type": "object",
+      "description": "Opt-in check that the matching tracked Rust files do not classify errors by their message text; see the README's Message classification guard section",
+      "required": ["paths"],
+      "additionalProperties": false,
+      "properties": {
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Repository-relative globs of the Rust files to check, such as src/**/*.rs; every pattern must match a tracked .rs file",
+          "items": { "$ref": "#/$defs/nonEmptyString" }
+        }
+      }
+    },
     "forgeAdoption": {
       "type": "object",
       "description": "AsterForge only: opt-in downstream repositories that get an adoption issue after a release batch is published (forge-adoption-issues mode)",

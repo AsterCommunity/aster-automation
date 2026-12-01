@@ -1,0 +1,637 @@
+/**
+ * Message-classification guard: rejects Rust code that decides what an error
+ * means by reading its rendered text.
+ *
+ * Rewording a message, or user data that ends up inside one (an object key
+ * containing `429`, a column name containing `unique`), silently changes the
+ * behaviour that depends on it, such as retryability or the HTTP status.
+ * Clippy cannot express the rule because `str::contains` is fine almost
+ * everywhere, so this is a dependency-free source scanner instead of a
+ * parser: each file is lexed just enough to blank out comments and the
+ * contents of string and character literals (keeping every offset and line),
+ * and the remaining code is matched with patterns that span lines, so
+ * formatting, method chains and macro arguments do not hide a match.
+ *
+ * A finding is a rendered-text expression followed or preceded by a text
+ * test:
+ *
+ * - rendered text: `<error>.to_string()`, `.unwrap_err().to_string()`,
+ *   `.message()` (and `*_message()` accessors), `format!` of an error, a
+ *   variable or field named like a message (`message`, `msg`, `err_msg`,
+ *   `error_message`, `*_message`, `*_msg`), or a local bound from one of
+ *   those (`let marker = error.to_string();`), each optionally followed by
+ *   case or view conversions such as `.to_ascii_lowercase()` or `.as_str()`;
+ * - text test: `.contains(`, `.starts_with(`, `.ends_with(`, `.find(`,
+ *   `.rfind(`, `.strip_prefix(`, `.strip_suffix(`, `==` / `!=` against a
+ *   string literal (either side), `matches!(text, "…")`, `match text { "…" }`,
+ *   or passing the text to an `infer*` / `classify*` function.
+ *
+ * Test code is skipped: files under a `tests` or `test_support` directory,
+ * `tests.rs`, `*_tests.rs` and `test_support.rs` files, items annotated with
+ * `#[cfg(test)]`, `#[cfg(all(test, …))]` or a `#[…test]` attribute (inline
+ * `mod x { … }` blocks, functions and impls), files declared by an annotated
+ * `mod x;` (resolved like rustc, honouring `#[path]`), the modules those files
+ * declare, and files starting with `#![cfg(test)]`.
+ *
+ * An exception is a plain line comment
+ * `// aster-allow(message-classification): <reason>` on a line of the
+ * finding, in the comment lines directly above it, or in the comment and
+ * attribute lines directly above the enclosing `fn` (covering its body). A
+ * marker without a reason, and a marker that covers no finding, fail.
+ */
+
+import { readFile } from "node:fs/promises";
+import { join, posix } from "node:path";
+
+import { globToRegex } from "./automation-core.ts";
+
+/** README section describing the rule; included in every report. */
+export const MESSAGE_CLASSIFICATION_RULE_URL = "https://github.com/AsterCommunity/aster-automation/blob/main/README.md#message-classification-guard";
+
+/** Name inside `aster-allow(...)` that exempts a finding. */
+export const MESSAGE_CLASSIFICATION_MARKER = "aster-allow(message-classification)";
+
+/** One place where code branches on rendered error text. */
+export interface MessageClassificationFinding {
+  /** Repository-relative path. */
+  file: string;
+  /** 1-based line of the text test. */
+  line: number;
+  /** The rendered-text form and the test, such as `.to_string() .contains(`. */
+  form: string;
+  /** The matched source, whitespace collapsed. */
+  snippet: string;
+}
+
+/** A `// aster-allow(message-classification)` comment. */
+export interface MessageClassificationMarker {
+  file: string;
+  line: number;
+  /** Text after the colon, trimmed; empty when the marker has no reason. */
+  reason: string;
+  /** Findings this marker exempts. */
+  uses: number;
+}
+
+/** Everything the guard found in a set of files. */
+export interface MessageClassificationReport {
+  files: number;
+  /** Findings no marker covers. */
+  findings: MessageClassificationFinding[];
+  /** Findings covered by a marker. */
+  allowed: MessageClassificationFinding[];
+  /** Markers without a reason. */
+  emptyReasons: MessageClassificationMarker[];
+  /** Markers with a reason that cover no finding. */
+  unusedMarkers: MessageClassificationMarker[];
+}
+
+/** Result of a passing guard, reported by `validate-repository`. */
+export interface MessageClassificationValidation {
+  outcome: "validated_message_classification";
+  files: number;
+  /** Findings covered by a marker. */
+  allowed: number;
+}
+
+// ---------------------------------------------------------------------------
+// Lexing
+
+interface LineComment {
+  /** 0-based line. */
+  line: number;
+  /** Text after `//`. */
+  text: string;
+  /** `///` or `//!` documentation, which never holds a marker. */
+  doc: boolean;
+}
+
+/** A Rust source with comments and literal contents blanked out. */
+export interface SanitizedSource {
+  /** Same length as the input; comments and literal contents are spaces, line breaks are kept. */
+  code: string;
+  /** Line comments, documentation included, in source order. */
+  comments: LineComment[];
+}
+
+function isIdentChar(char: string | undefined): boolean {
+  return char !== undefined && /[A-Za-z0-9_]/.test(char);
+}
+
+/**
+ * Blanks out comments and the contents of string, raw string, byte string
+ * and character literals, keeping delimiters, offsets and line breaks.
+ * Lifetimes and labels (`'a`) are left alone.
+ */
+export function sanitizeRust(source: string): SanitizedSource {
+  const out = source.split("");
+  const comments: LineComment[] = [];
+  let line = 0;
+  const blank = (from: number, to: number): void => {
+    for (let index = from; index < to; index += 1) {
+      const char = source[index];
+      if (char !== "\n" && char !== "\r") out[index] = " ";
+    }
+  };
+  const countLines = (from: number, to: number): void => {
+    for (let index = from; index < to; index += 1) if (source[index] === "\n") line += 1;
+  };
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index];
+    const next = source[index + 1];
+    if (char === "\n") {
+      line += 1;
+      index += 1;
+    } else if (char === "/" && next === "/") {
+      let end = source.indexOf("\n", index);
+      if (end < 0) end = source.length;
+      const text = source.slice(index + 2, end);
+      // `///` and `//!` are documentation, not markers; `////` is a plain comment.
+      const doc = (text.startsWith("/") && !text.startsWith("//")) || text.startsWith("!");
+      comments.push({ line, text, doc });
+      blank(index, end);
+      index = end;
+    } else if (char === "/" && next === "*") {
+      let depth = 1;
+      let end = index + 2;
+      while (end < source.length && depth > 0) {
+        if (source[end] === "/" && source[end + 1] === "*") {
+          depth += 1;
+          end += 2;
+        } else if (source[end] === "*" && source[end + 1] === "/") {
+          depth -= 1;
+          end += 2;
+        } else {
+          end += 1;
+        }
+      }
+      blank(index, end);
+      countLines(index, end);
+      index = end;
+    } else if (/[rbc]/.test(char ?? "") && !isIdentChar(source[index - 1])) {
+      // Raw (`r"…"`, `r#"…"#`, `br`, `cr`) and prefixed (`b"…"`, `c"…"`, `b'…'`) literals.
+      const raw = /^(?:br|cr|r)(#*)"/.exec(source.slice(index, index + 260));
+      const prefixed = /^[bc]["']/.exec(source.slice(index, index + 2));
+      if (raw) {
+        const hashes = raw[1] ?? "";
+        const open = index + raw[0].length;
+        let close = source.indexOf(`"${hashes}`, open);
+        if (close < 0) close = source.length;
+        blank(open, close);
+        countLines(open, close);
+        index = Math.min(source.length, close + 1 + hashes.length);
+      } else if (prefixed) {
+        index += 1;
+      } else {
+        index += 1;
+        while (isIdentChar(source[index])) index += 1;
+      }
+    } else if (char === "\"") {
+      let end = index + 1;
+      while (end < source.length && source[end] !== "\"") end += source[end] === "\\" ? 2 : 1;
+      blank(index + 1, end);
+      countLines(index + 1, end);
+      index = end + 1;
+    } else if (char === "'") {
+      // A character literal is `'\…'` or one code point between quotes;
+      // anything else is a lifetime or a label.
+      if (next === "\\") {
+        let end = index + 2;
+        while (end < source.length && source[end] !== "'" && source[end] !== "\n") end += source[end] === "\\" ? 2 : 1;
+        blank(index + 1, end);
+        index = end + 1;
+      } else {
+        const codePoint = source.codePointAt(index + 1);
+        const width = codePoint !== undefined && codePoint > 0xffff ? 2 : 1;
+        if (next !== undefined && next !== "\n" && source[index + 1 + width] === "'") {
+          blank(index + 1, index + 1 + width);
+          index += 2 + width;
+        } else {
+          index += 1;
+        }
+      }
+    } else if (isIdentChar(char)) {
+      while (isIdentChar(source[index])) index += 1;
+    } else {
+      index += 1;
+    }
+  }
+  return { code: out.join(""), comments };
+}
+
+// Offset → 0-based line.
+function lineIndex(code: string): (offset: number) => number {
+  const starts = [0];
+  for (let index = 0; index < code.length; index += 1) if (code[index] === "\n") starts.push(index + 1);
+  return (offset) => {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if ((starts[middle] ?? 0) <= offset) low = middle;
+      else high = middle - 1;
+    }
+    return low;
+  };
+}
+
+// Offset just past the bracket that closes the one at `open`, or the end of
+// the code when it is unbalanced. Only the bracket kind at `open` counts.
+function closingBracket(code: string, open: number): number {
+  const opener = code[open];
+  const closer = opener === "(" ? ")" : opener === "[" ? "]" : "}";
+  let depth = 0;
+  for (let index = open; index < code.length; index += 1) {
+    if (code[index] === opener) depth += 1;
+    else if (code[index] === closer) {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return code.length;
+}
+
+// ---------------------------------------------------------------------------
+// Test code
+
+/** Whether a repository-relative path is test code by location alone. */
+export function isTestPath(path: string): boolean {
+  const segments = path.split("/");
+  const file = segments.at(-1) ?? "";
+  if (segments.slice(0, -1).some((segment) => segment === "tests" || segment === "test_support")) return true;
+  return file === "tests.rs" || file === "test_support.rs" || file.endsWith("_tests.rs");
+}
+
+// `#[cfg(test)]`, `#[cfg(all(test, …))]` (without `not(test)`), and
+// `#[test]` / `#[tokio::test]` / `#[sqlx::test(…)]`.
+const TEST_ATTRIBUTE = /#\s*\[\s*(?:cfg\s*\(\s*(?:test|all\s*\((?![^\]]*\bnot\s*\(\s*test\b)[^\]]*\btest\b[^\]]*\))\s*\)|(?:[A-Za-z_]\w*\s*::\s*)*test(?:\s*\([^\]]*\))?)\s*\]/g;
+
+/** Test-only regions of one file and the modules it declares. */
+interface ModuleLayout {
+  /** Offset ranges `[start, end)` of test-only items. */
+  testRanges: [number, number][];
+  /** Whole file is test-only (`#![cfg(test)]`). */
+  testFile: boolean;
+  /** `mod name;` declarations: the files they may resolve to, and whether they are test-only. */
+  modules: { candidates: string[]; test: boolean }[];
+}
+
+// The files a `mod name;` declared in `file` resolves to. A crate root or a
+// `mod.rs` declares siblings; any other file declares children in the
+// directory named after it. `#[path]` is relative to the declaring file's
+// directory.
+function moduleCandidates(file: string, name: string, pathAttribute: string | undefined): string[] {
+  const directory = posix.dirname(file);
+  if (pathAttribute !== undefined) return [posix.normalize(posix.join(directory, pathAttribute))];
+  const base = posix.basename(file);
+  const owner = ["mod.rs", "lib.rs", "main.rs", "build.rs"].includes(base) || posix.basename(directory) === "bin"
+    ? directory
+    : posix.join(directory, base.replace(/\.rs$/, ""));
+  return [posix.join(owner, `${name}.rs`), posix.join(owner, name, "mod.rs")];
+}
+
+function moduleLayout(file: string, source: string, code: string): ModuleLayout {
+  const testRanges: [number, number][] = [];
+  const modules: ModuleLayout["modules"] = [];
+  const testFile = /^\s*#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/.test(code);
+  for (const match of code.matchAll(TEST_ATTRIBUTE)) {
+    const start = match.index;
+    let cursor = start + match[0].length;
+    let pathAttribute: string | undefined;
+    // Skip further attributes on the same item, remembering `#[path = "…"]`.
+    for (;;) {
+      const rest = /^\s*#\s*\[/.exec(code.slice(cursor, cursor + 200));
+      if (!rest) break;
+      const open = cursor + rest[0].length - 1;
+      const close = closingBracket(code, open);
+      const attribute = /^\[\s*path\s*=\s*"([^"]*)"\s*\]$/.exec(source.slice(open, close));
+      if (attribute) pathAttribute = attribute[1];
+      cursor = close;
+    }
+    // The item ends at its body's closing brace or at a top-level `;`.
+    let depth = 0;
+    let end = code.length;
+    for (let index = cursor; index < code.length; index += 1) {
+      const char = code[index];
+      if (char === "(" || char === "[") depth += 1;
+      else if (char === ")" || char === "]") depth -= 1;
+      else if (depth === 0 && char === "{") {
+        end = closingBracket(code, index);
+        break;
+      } else if (depth === 0 && char === ";") {
+        end = index + 1;
+        const declaration = /^\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;$/.exec(code.slice(cursor, end));
+        if (declaration?.[1]) modules.push({ candidates: moduleCandidates(file, declaration[1], pathAttribute), test: true });
+        break;
+      }
+    }
+    testRanges.push([start, end]);
+  }
+  for (const match of code.matchAll(/(?<![\w])mod\s+([A-Za-z_]\w*)\s*;/g)) {
+    const name = match[1] ?? "";
+    if (testRanges.some(([from, to]) => match.index >= from && match.index < to)) continue;
+    modules.push({ candidates: moduleCandidates(file, name, undefined), test: false });
+  }
+  return { testRanges, testFile, modules };
+}
+
+// ---------------------------------------------------------------------------
+// Detection
+
+const ERROR_NAME = String.raw`(?:e|err|error|errors|source|cause|[A-Za-z0-9_]*_err|[A-Za-z0-9_]*_error|err_[A-Za-z0-9_]+|error_[A-Za-z0-9_]+)`;
+const MESSAGE_NAME = String.raw`(?:message|msg|errmsg|[A-Za-z0-9_]*_message|[A-Za-z0-9_]*_msg|(?:[A-Za-z0-9_]*_)?(?:err|error)_(?:text|str|string))`;
+// Conversions that keep the text: case folding and borrowing views.
+const CONVERSIONS = /^(?:\s*\.\s*(?:to_ascii_lowercase|to_lowercase|to_ascii_uppercase|to_uppercase|as_str|as_ref|trim|trim_start|trim_end|to_owned|to_string|borrow|deref)\s*\(\s*\))*/;
+const TEST_METHOD = /^\s*\.\s*(contains|starts_with|ends_with|find|rfind|strip_prefix|strip_suffix)\s*\(/;
+// A string literal starts here: `"`, `r"`, `r#"`, `b"`, `br"`, `c"`.
+const LITERAL_START = String.raw`(?:[bc]?r#*|[bc])?"`;
+const EQUALS_LITERAL = new RegExp(String.raw`^\s*(==|!=)\s*${LITERAL_START}`);
+const LITERAL_EQUALS = /"#*\s*(==|!=)\s*$/;
+
+/** A rendered-text expression: where it starts and ends and what it is. */
+interface RenderedText {
+  start: number;
+  end: number;
+  form: string;
+}
+
+// The rendered-text expressions of a sanitized file, before conversions.
+function renderedTexts(source: string, code: string): RenderedText[] {
+  const texts: RenderedText[] = [];
+  const add = (start: number, end: number, form: string): void => {
+    texts.push({ start, end, form });
+  };
+  for (const match of code.matchAll(new RegExp(String.raw`(?<![\w])${ERROR_NAME}\s*\.\s*to_string\s*\(\s*\)`, "g"))) {
+    add(match.index, match.index + match[0].length, ".to_string()");
+  }
+  for (const match of code.matchAll(/\.\s*(?:unwrap_err\s*\(\s*\)|expect_err\s*\([^()]*\))\s*\.\s*to_string\s*\(\s*\)/g)) {
+    add(match.index, match.index + match[0].length, ".unwrap_err().to_string()");
+  }
+  // The receiver is part of the expression, so `infer_kind(error.message())` is a call on it.
+  for (const match of code.matchAll(/(?:(?<![\w.])[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*\s*)?\.\s*([A-Za-z0-9_]*message)\s*\(\s*\)/g)) {
+    add(match.index, match.index + match[0].length, `.${match[1] ?? "message"}()`);
+  }
+  // A helper that renders an error: `format_sdk_error(&err)`, `error_chain(err)`.
+  for (const match of code.matchAll(/(?<![\w:])(?:[A-Za-z_]\w*\s*::\s*)*(?:(?:format|render|display|describe)_[A-Za-z0-9_]*err[A-Za-z0-9_]*|error_chain)\s*\(/g)) {
+    if (/fn\s+$/.test(code.slice(Math.max(0, match.index - 10), match.index))) continue;
+    const name = /(\w+)\s*\($/.exec(match[0])?.[1] ?? "format_error";
+    add(match.index, closingBracket(code, match.index + match[0].length - 1), `${name}(…)`);
+  }
+  // `format!` of an error, inline (`"{error}"`, `"{err:?}"`) or positional.
+  const inline = new RegExp(String.raw`\{${ERROR_NAME}(?:[:}])`);
+  const positional = new RegExp(String.raw`,\s*&?\s*${ERROR_NAME}\s*[,)]`);
+  for (const match of code.matchAll(/(?<![\w])format!\s*\(/g)) {
+    const open = match.index + match[0].length - 1;
+    const end = closingBracket(code, open);
+    const original = source.slice(open, end);
+    if (inline.test(original) || positional.test(code.slice(open, end))) add(match.index, end, "format!");
+  }
+  // A variable or field named like a message, not a call, macro, path or type annotation.
+  for (const match of code.matchAll(new RegExp(String.raw`(?<![\w])${MESSAGE_NAME}(?![\w])(?!\s*[(!])(?!\s*::)(?!\s*:[^:])`, "g"))) {
+    add(match.index, match.index + match[0].length, `${match[0]} variable`);
+  }
+  // A local bound from rendered text (`let marker = error.to_string();`),
+  // up to the end of the enclosing block.
+  const bound: RenderedText[] = [];
+  for (const binding of code.matchAll(/(?<![\w])let\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]+)?=\s*/g)) {
+    const name = binding[1] ?? "";
+    const valueStart = binding.index + binding[0].length;
+    const text = texts.find((candidate) => candidate.start === valueStart);
+    if (!text || new RegExp(String.raw`^${MESSAGE_NAME}$`).test(name)) continue;
+    const valueEnd = text.end + (CONVERSIONS.exec(code.slice(text.end))?.[0].length ?? 0);
+    if (!/^\s*;/.test(code.slice(valueEnd))) continue;
+    let depth = 0;
+    let scopeEnd = code.length;
+    for (let index = valueEnd; index < code.length; index += 1) {
+      if (code[index] === "{") depth += 1;
+      else if (code[index] === "}") {
+        depth -= 1;
+        if (depth < 0) {
+          scopeEnd = index;
+          break;
+        }
+      }
+    }
+    const use = new RegExp(String.raw`(?<![\w.])${name}(?![\w])(?!\s*[(!])`, "g");
+    use.lastIndex = valueEnd;
+    for (let found = use.exec(code); found && found.index < scopeEnd; found = use.exec(code)) {
+      bound.push({ start: found.index, end: found.index + name.length, form: `${name} (bound to ${text.form})` });
+    }
+  }
+  return [...texts, ...bound];
+}
+
+function collapse(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > 100 ? `${flat.slice(0, 97)}...` : flat;
+}
+
+/** A finding with the 0-based line span its expression covers. */
+interface LocatedFinding extends MessageClassificationFinding {
+  firstLine: number;
+  lastLine: number;
+  offset: number;
+}
+
+function findingsIn(file: string, source: string, code: string, lineOf: (offset: number) => number): LocatedFinding[] {
+  const found = new Map<number, LocatedFinding>();
+  const record = (start: number, testAt: number, end: number, form: string): void => {
+    if (found.has(testAt)) return;
+    found.set(testAt, {
+      file,
+      line: lineOf(testAt) + 1,
+      form,
+      snippet: collapse(source.slice(start, end)),
+      firstLine: lineOf(start),
+      lastLine: lineOf(end),
+      offset: testAt,
+    });
+  };
+  for (const text of renderedTexts(source, code)) {
+    const converted = text.end + (CONVERSIONS.exec(code.slice(text.end))?.[0].length ?? 0);
+    const after = code.slice(converted, converted + 200);
+    const method = TEST_METHOD.exec(after);
+    if (method) {
+      const testAt = converted + after.indexOf(method[1] ?? "");
+      record(text.start, testAt, closingBracket(code, converted + method[0].length - 1), `${text.form} .${method[1]}(`);
+      continue;
+    }
+    const equals = EQUALS_LITERAL.exec(after);
+    if (equals) {
+      const testAt = converted + after.indexOf(equals[1] ?? "");
+      const literalEnd = source.indexOf("\"", converted + equals[0].length);
+      record(text.start, testAt, literalEnd < 0 ? converted + equals[0].length : literalEnd + 1, `${text.form} ${equals[1]} "…"`);
+      continue;
+    }
+    const before = code.slice(Math.max(0, text.start - 200), text.start);
+    const reversed = LITERAL_EQUALS.exec(before);
+    if (reversed) {
+      const literalStart = code.lastIndexOf("\"", text.start - reversed[0].length - 1);
+      record(literalStart < 0 ? text.start : literalStart, text.start, converted, `"…" ${reversed[1]} ${text.form}`);
+      continue;
+    }
+    const macro = /matches!\s*\(\s*$/.exec(before);
+    if (macro && new RegExp(String.raw`^\s*,\s*${LITERAL_START}`).test(after)) {
+      record(text.start - macro[0].length, text.start, converted, `matches!(${text.form}, "…")`);
+      continue;
+    }
+    const matchExpression = /(?<![\w])match\s+$/.exec(before);
+    if (matchExpression && new RegExp(String.raw`^\s*\{\s*${LITERAL_START}`).test(after)) {
+      record(text.start - matchExpression[0].length, text.start, converted, `match ${text.form} { "…" }`);
+      continue;
+    }
+    // Rendered text handed to a classifier: `infer_kind(&error.to_string())`.
+    const call = /(?<![\w])(?<!fn\s+)((?:infer|classify)[A-Za-z0-9_]*)\s*\(\s*&?\s*$/.exec(before);
+    if (call && /^\s*[,)]/.test(after)) {
+      record(text.start - call[0].length, text.start, converted, `${call[1]}(${text.form})`);
+    }
+  }
+  return [...found.values()].sort((left, right) => left.offset - right.offset);
+}
+
+// ---------------------------------------------------------------------------
+// Markers
+
+const MARKER = /^\s*aster-allow\(message-classification\)(?:\s*:(.*))?$/;
+
+type LocatedMarker = MessageClassificationMarker;
+
+/** Scans one file. */
+export function scanRustSource(file: string, source: string, testFile = false): { findings: LocatedFinding[]; markers: LocatedMarker[]; covered: Set<LocatedFinding> } {
+  const { code, comments } = sanitizeRust(source);
+  const lineOf = lineIndex(code);
+  const lines = code.split("\n");
+  const layout = moduleLayout(file, source, code);
+  const markers: LocatedMarker[] = comments.flatMap(({ line, text, doc }) => {
+    const match = doc ? null : MARKER.exec(text);
+    return match ? [{ file, line: line + 1, reason: (match[1] ?? "").trim(), uses: 0 }] : [];
+  });
+  if (testFile || layout.testFile) return { findings: [], markers, covered: new Set() };
+  const findings = findingsIn(file, source, code, lineOf)
+    .filter((finding) => !layout.testRanges.some(([from, to]) => finding.offset >= from && finding.offset < to));
+  const commentLines = new Set(comments.map(({ line }) => line));
+  const blankCode = (line: number): boolean => (lines[line] ?? "").trim() === "";
+  // 0-based lines of the comment block directly above `line`.
+  const commentBlockAbove = (line: number, alsoAttributes: boolean): Set<number> => {
+    const block = new Set<number>();
+    for (let current = line - 1; current >= 0; current -= 1) {
+      const comment = blankCode(current) && commentLines.has(current);
+      const attribute = alsoAttributes && /^\s*#\s*\[.*\]\s*$/.test(lines[current] ?? "");
+      if (!comment && !attribute) break;
+      if (comment) block.add(current);
+    }
+    return block;
+  };
+  // Function bodies with the comment and attribute block above their signature.
+  const functions: { from: number; to: number; header: Set<number> }[] = [];
+  for (const match of code.matchAll(/(?<![\w])fn\s+[A-Za-z_]\w*/g)) {
+    let depth = 0;
+    for (let index = match.index; index < code.length; index += 1) {
+      const char = code[index];
+      if (char === "(" || char === "[") depth += 1;
+      else if (char === ")" || char === "]") depth -= 1;
+      else if (depth === 0 && char === ";") break;
+      else if (depth === 0 && char === "{") {
+        // The signature may start on an earlier line (`pub async fn`) but not
+        // before the line that holds `fn`.
+        functions.push({ from: index, to: closingBracket(code, index), header: commentBlockAbove(lineOf(match.index), true) });
+        break;
+      }
+    }
+  }
+  const covered = new Set<LocatedFinding>();
+  for (const marker of markers) {
+    const line = marker.line - 1;
+    for (const finding of findings) {
+      const inside = line >= finding.firstLine && line <= finding.lastLine;
+      const above = commentBlockAbove(finding.firstLine, false).has(line) || commentBlockAbove(finding.line - 1, false).has(line);
+      const enclosing = functions.some((fn) => finding.offset > fn.from && finding.offset < fn.to && fn.header.has(line));
+      if (inside || above || enclosing) {
+        marker.uses += 1;
+        covered.add(finding);
+      }
+    }
+  }
+  return { findings, markers, covered };
+}
+
+/**
+ * Scans the given files and applies their markers.
+ *
+ * @param files - Repository-relative Rust paths with their contents.
+ */
+export function scanRustFiles(files: readonly { path: string; source: string }[]): MessageClassificationReport {
+  // Files declared by a test-only `mod x;`, and every module they declare, are test code.
+  const layouts = new Map(files.map(({ path, source }) => {
+    const { code } = sanitizeRust(source);
+    return [path, moduleLayout(path, source, code)] as const;
+  }));
+  const testFiles = new Set(files.filter(({ path }) => isTestPath(path) || layouts.get(path)?.testFile).map(({ path }) => path));
+  for (const layout of layouts.values()) {
+    for (const module of layout.modules) if (module.test) for (const candidate of module.candidates) testFiles.add(candidate);
+  }
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [path, layout] of layouts) {
+      if (!testFiles.has(path)) continue;
+      for (const module of layout.modules) {
+        for (const candidate of module.candidates) {
+          if (!testFiles.has(candidate)) {
+            testFiles.add(candidate);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  const report: MessageClassificationReport = { files: files.length, findings: [], allowed: [], emptyReasons: [], unusedMarkers: [] };
+  const strip = ({ file, line, form, snippet }: LocatedFinding): MessageClassificationFinding => ({ file, line, form, snippet });
+  const stripMarker = ({ file, line, reason, uses }: LocatedMarker): MessageClassificationMarker => ({ file, line, reason, uses });
+  for (const { path, source } of files) {
+    const { findings, markers, covered } = scanRustSource(path, source, testFiles.has(path));
+    for (const finding of findings) (covered.has(finding) ? report.allowed : report.findings).push(strip(finding));
+    for (const marker of markers) {
+      if (marker.reason === "") report.emptyReasons.push(stripMarker(marker));
+      else if (marker.uses === 0) report.unusedMarkers.push(stripMarker(marker));
+    }
+  }
+  return report;
+}
+
+/**
+ * Renders the problems of a report, one per line, or an empty array when it
+ * passes.
+ */
+export function messageClassificationProblems(report: MessageClassificationReport): string[] {
+  return [
+    ...report.findings.map(({ file, line, form, snippet }) => `${file}:${line}: classifies an error by its message text (${form}): ${snippet}`),
+    ...report.emptyReasons.map(({ file, line }) => `${file}:${line}: ${MESSAGE_CLASSIFICATION_MARKER} marker has no reason`),
+    ...report.unusedMarkers.map(({ file, line }) => `${file}:${line}: unused ${MESSAGE_CLASSIFICATION_MARKER} marker (it covers no finding; remove it)`),
+  ];
+}
+
+/**
+ * Runs the guard over the tracked Rust files matching `patterns`.
+ *
+ * @param input.workspace - Repository checkout.
+ * @param input.patterns - Repository-relative globs.
+ * @param input.trackedFiles - Tracked repository files.
+ * @throws Error listing every unexempted finding, marker without a reason
+ *   and unused marker, with a link to the rule; or naming patterns that
+ *   match no tracked Rust file.
+ */
+export async function validateMessageClassification({ workspace, patterns, trackedFiles }: { workspace: string; patterns: readonly string[]; trackedFiles: readonly string[] }): Promise<MessageClassificationValidation> {
+  const rust = trackedFiles.filter((file) => file.endsWith(".rs"));
+  const matchers = patterns.map((pattern) => ({ pattern, regex: globToRegex(pattern) }));
+  const dead = matchers.filter(({ regex }) => !rust.some((file) => regex.test(file))).map(({ pattern }) => pattern);
+  if (dead.length > 0) throw new Error(`messageClassificationGuard paths match no tracked Rust files: ${dead.join(", ")}`);
+  const selected = rust.filter((file) => matchers.some(({ regex }) => regex.test(file)));
+  const files = await Promise.all(selected.map(async (path) => ({ path, source: await readFile(join(workspace, path), "utf8") })));
+  const report = scanRustFiles(files);
+  const problems = messageClassificationProblems(report);
+  if (problems.length > 0) {
+    throw new Error(`message classification guard failed (${MESSAGE_CLASSIFICATION_RULE_URL}):\n${problems.join("\n")}`);
+  }
+  return { outcome: "validated_message_classification", files: report.files, allowed: report.allowed.length };
+}

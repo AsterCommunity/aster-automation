@@ -114,6 +114,34 @@ test("repository contract enforces the opt-in clippy contract", async () => {
   }
 });
 
+test("repository contract runs the opt-in message classification guard", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    const source = "fn kind(error: &Error) -> bool {\n    error.to_string().contains(\"429\")\n}\n";
+    writeFileSync(join(workspace, "src", "live.rs"), source);
+    execFileSync("git", ["add", "-A"], { cwd: workspace });
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).messageClassification, null);
+    const guarded = { ...minimal, messageClassificationGuard: { paths: ["src/**/*.rs"] } };
+    await assert.rejects(validateRepositoryContract({ workspace, config: guarded }), (error: unknown) => {
+      const message = errorMessage(error);
+      assert.match(message, /message classification guard failed \(https:\/\/github\.com\/AsterCommunity\/aster-automation\/blob\/main\/README\.md#message-classification-guard\)/);
+      assert.match(message, /src\/live\.rs:2: classifies an error by its message text \(\.to_string\(\) \.contains\(\): error\.to_string\(\)\.contains\("429"\)/);
+      return true;
+    });
+    writeFileSync(join(workspace, "src", "live.rs"), `// aster-allow(message-classification): provider reports no status code (#1)\n${source}`);
+    const result = await validateRepositoryContract({ workspace, config: guarded });
+    assert.deepEqual(result.messageClassification, { outcome: "validated_message_classification", files: 1, allowed: 1 });
+    const dead = { ...minimal, messageClassificationGuard: { paths: ["src/**/*.rs", "crates/*/src/**/*.rs"] } };
+    await assert.rejects(validateRepositoryContract({ workspace, config: dead }), /messageClassificationGuard paths match no tracked Rust files: crates\/\*\/src\/\*\*\/\*\.rs/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 // The same layout the Self-test workflow gives the action on a real runner.
 test("the committed fixture repository satisfies the contract", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "aster-automation-fixture-"));
@@ -126,6 +154,7 @@ test("the committed fixture repository satisfies the contract", async () => {
     assert.equal(result.outcome, "validated_repository_contract");
     assert.equal(result.deadPathPatterns, 0);
     assert.deepEqual(result.mutableActionPins, []);
+    assert.deepEqual(result.messageClassification, { outcome: "validated_message_classification", files: 1, allowed: 1 });
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

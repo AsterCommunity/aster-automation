@@ -17,6 +17,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - Superseded-head cleanup and closed pull request recovery that terminate abandoned pending gates across the full PR history.
 - Configuration validation without runtime dependencies or generated bundles.
 - A shared clippy `disallowed-methods` contract that keeps raw SeaORM transaction, locking and error-inspection entry points behind their AsterForge replacements, gated by the locked `aster_forge_db` version.
+- An opt-in guard that rejects Rust code classifying errors by their message text, with reasoned, audited exemptions.
 - Adoption issues in opt-in downstream repositories after an AsterForge release batch is published, one per repository and batch, with the crates to update, the upgrade command, breaking changes and the clippy contract entries the update starts to require.
 
 ## Trust boundary
@@ -54,6 +55,7 @@ Supported modes:
 - `validate-repository` — additionally requires every `workflows` rule to describe exactly when its workflow runs for a pull request; see [Workflow rules](#workflow-rules)
 
 - `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the `aster_forge_db` version in `Cargo.lock`; run `node scripts/clippy-contract.ts sync <repository>` from the pinned revision to update it
+- `validate-repository` with `messageClassificationGuard` — additionally rejects Rust code that classifies errors by their message text; see [Message classification guard](#message-classification-guard)
 
 ### Workflow rules
 
@@ -65,6 +67,49 @@ Supported modes:
 - several workflow files with the rule's name, and a trigger the reader cannot interpret (for example `paths-ignore`, which a rule cannot express).
 
 Paths are compared as sets of the literal patterns, so order does not matter but equivalent spellings do. A workflow with both pull-request events runs for the union of their `paths`. A pull-request event without a `paths` filter runs for every pull request; its rule must be exactly `"paths": ["**"]`, which matches every changed file. Branch and activity-type filters are not compared. The trigger is read without a YAML dependency, covering block and flow sequences, quoted scalars, comments, and anchors with aliases defined inside `on:` (`paths: &paths` on `push`, `paths: *paths` on `pull_request`).
+
+### Message classification guard
+
+Deciding what an error means from its rendered text breaks silently: rewording a message, or user data inside one (an object key containing `429`, a column named `unique_…`), changes retryability or the HTTP status without any compile error or test failure. Classify errors by their structure instead: a variant, an error kind, a status or error code, a constraint name the driver reports. Clippy's `disallowed-methods` cannot express this because `str::contains` is fine almost everywhere, so `validate-repository` runs a dedicated guard over the tracked `.rs` files matching the configured globs:
+
+```json
+"messageClassificationGuard": {
+  "paths": ["src/**/*.rs", "crates/*/src/**/*.rs"]
+}
+```
+
+Every pattern must match at least one tracked Rust file. A finding is rendered error text followed or preceded by a text test:
+
+| Rendered text | Examples |
+| --- | --- |
+| `.to_string()` of an error-named value (`e`, `err`, `error`, `source`, `cause`, `*_err`, `*_error`, `err_*`, `error_*`) | `error.to_string()`, `self.last_error.to_string()` |
+| `.unwrap_err().to_string()`, `.expect_err(…).to_string()` | `result.unwrap_err().to_string()` |
+| `.message()` and any `*_message()` accessor | `err.message()`, `error.protocol_message()` |
+| `format!` of an error-named value | `format!("{error:?}")`, `format!("{}", err)` |
+| a variable or field named like a message | `message`, `msg`, `errmsg`, `*_message`, `*_msg`, `error_text`, `err_str`, `error_string` |
+| an error-rendering helper | `format_sdk_error(&err)`, `Self::render_error(…)`, `error_chain(err)` |
+| a local bound to any of the above | `let marker = error.to_string();` then `marker` |
+
+each optionally followed by `.to_ascii_lowercase()`, `.to_lowercase()`, `.as_str()`, `.trim()` or similar conversions, and
+
+| Text test | Example |
+| --- | --- |
+| `.contains(`, `.starts_with(`, `.ends_with(`, `.find(`, `.rfind(`, `.strip_prefix(`, `.strip_suffix(` with any argument | `message.contains(needle)`, `message.find(prefix)?` |
+| `==` / `!=` against a string literal, on either side | `msg == "timed out"`, `"busy" != error.to_string()` |
+| `matches!` or `match` with string-literal patterns | `matches!(message.as_str(), "a" \| "b")` |
+| passing it to an `infer*` / `classify*` function | `infer_storage_error_kind(error.message())` |
+
+The scanner lexes each file just enough to ignore comments and the contents of string, raw string, byte string and character literals, and matches across lines, so formatting, method chains, `?`, and macro invocations and `macro_rules!` bodies are all covered.
+
+Test code is skipped: files under a `tests` or `test_support` directory, `tests.rs`, `*_tests.rs` and `test_support.rs` files, files starting with `#![cfg(test)]`, items annotated with `#[cfg(test)]`, `#[cfg(all(test, …))]` (without `not(test)`) or a `#[…test]` attribute such as `#[test]` or `#[tokio::test]` (inline `mod x { … }` blocks, functions and impls), and the file a test-only `mod x;` declares (`x.rs` or `x/mod.rs` next to a crate root or `mod.rs`, otherwise in the directory named after the declaring file, or its `#[path]`), together with every module that file declares in turn. Limits: `#[cfg(any(test, …))]` and `cfg_attr` are production code; a test-only `mod x;` inside an inline module is resolved as if it were declared at the top of the file; a multi-line attribute between a marker and its `fn` ends the marker's comment block.
+
+A finding that cannot be fixed yet needs an explicit, reasoned exemption, a plain `//` comment (not a doc comment):
+
+```rust
+// aster-allow(message-classification): aria2 reports these only as text under code 1 (AsterDrive#800)
+```
+
+A marker exempts the findings whose expression has it on one of its lines, the findings directly below its comment block, or, when it is in the comment and attribute lines directly above a `fn`, every finding in that function. Link the issue tracking the removal; removing the marker is part of closing it. Validation fails, naming `file:line`, the matched form and the source, with a link to this section, for every finding without a marker, every marker without a reason, and every marker that exempts nothing, so stale markers are removed once the code is fixed.
 
 ### Forge adoption issues
 

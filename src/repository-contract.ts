@@ -6,7 +6,8 @@
  * exactly its configured paths, and to be subscribed by the `CI Diagnostics`
  * workflow, every automation caller to use one immutable full-SHA pin, every
  * configured path pattern to match a tracked file, and (when configured) the
- * clippy contract block to be in sync.
+ * clippy contract block to be in sync and the configured Rust files to pass
+ * the message-classification guard.
  */
 
 import { readdir, readFile } from "node:fs/promises";
@@ -18,6 +19,8 @@ import { validateClippyContractFile } from "./clippy-contract.ts";
 import type { ClippyValidation } from "./clippy-contract.ts";
 import type { AutomationConfig } from "./config.ts";
 import { errorMessage } from "./github-client.ts";
+import { validateMessageClassification } from "./message-classification.ts";
+import type { MessageClassificationValidation } from "./message-classification.ts";
 import { ALL_PATHS, pullRequestPaths, workflowName } from "./workflow-triggers.ts";
 import type { PullRequestPaths } from "./workflow-triggers.ts";
 
@@ -41,6 +44,7 @@ export interface RepositoryContractResult {
   /** Always 0 on success; dead patterns fail validation. */
   deadPathPatterns: number;
   clippyContract: ClippyValidation | null;
+  messageClassification: MessageClassificationValidation | null;
 }
 
 // One workflow file with a top-level `name:`.
@@ -157,7 +161,8 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
   if (missingSubscriptions.length > 0) throw new Error(`CI Diagnostics does not subscribe to: ${missingSubscriptions.join(", ")}`);
   // Every caller must run the same immutable revision of the automation.
   if (pins.size !== 1 || !/^[0-9a-f]{40}$/.test([...pins][0] || "")) throw new Error("automation callers must share one immutable full SHA");
-  const dead = deadPathPatterns(config, listTrackedFiles(workspace));
+  const trackedFiles = listTrackedFiles(workspace);
+  const dead = deadPathPatterns(config, trackedFiles);
   if (dead.length > 0) {
     const detail = dead.map(({ pattern, owners }) => `${pattern} (${owners.join(", ")})`).join("; ");
     throw new Error(`automation paths match no tracked files: ${detail}`);
@@ -165,5 +170,16 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
   const clippy = config.clippyContract
     ? await validateClippyContractFile({ workspace, path: config.clippyContract.path })
     : null;
-  return { outcome: "validated_repository_contract", workflowCount: workflows.length, automationPin: [...pins][0], mutableActionPins, deadPathPatterns: dead.length, clippyContract: clippy };
+  const messageClassification = config.messageClassificationGuard
+    ? await validateMessageClassification({ workspace, patterns: config.messageClassificationGuard.paths, trackedFiles })
+    : null;
+  return {
+    outcome: "validated_repository_contract",
+    workflowCount: workflows.length,
+    automationPin: [...pins][0],
+    mutableActionPins,
+    deadPathPatterns: dead.length,
+    clippyContract: clippy,
+    messageClassification,
+  };
 }

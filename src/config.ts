@@ -174,6 +174,13 @@ function clippyContract(value: unknown, path: string) {
   return value;
 }
 
+function messageClassificationGuard(value: unknown, path: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
+  field(value, "paths", `${path}.paths`, arrayOf(requireRelativePath));
+  if (value.paths.length === 0) throw new Error(`${path}.paths must list at least one pattern`);
+  return value;
+}
+
 // `owner/repo` with GitHub's allowed characters; also keeps the name safe to
 // embed in API paths and in the hidden issue marker.
 function requireRepository(value: unknown, path: string): string {
@@ -239,6 +246,7 @@ export function validateConfig(config: unknown) {
   const workflowNames = config.workflows.map((item) => item.name);
   if (new Set(workflowNames).size !== workflowNames.length) throw new Error("workflow names must be unique");
   optionalField(config, "clippyContract", "clippyContract", clippyContract);
+  optionalField(config, "messageClassificationGuard", "messageClassificationGuard", messageClassificationGuard);
   optionalField(config, "forgeAdoption", "forgeAdoption", forgeAdoption);
   field(config, "diagnosticHints", "diagnosticHints", arrayOf(diagnosticHint));
   return config;
@@ -265,6 +273,9 @@ export function validateConfig(config: unknown) {
  * - `dashboard`: milestone dashboard issue marker, title and milestones.
  * - `clippyContract` (optional): repository-relative path of the clippy.toml
  *   that must carry the managed block.
+ * - `messageClassificationGuard` (optional): repository-relative globs of the
+ *   Rust files `validate-repository` checks for error classification by
+ *   message text.
  * - `forgeAdoption` (optional, AsterForge only): the release plan and
  *   changelog paths, the label of adoption issues (it must already exist in
  *   every subscriber) and the subscribed downstream repositories.
