@@ -1,0 +1,15 @@
+[package]
+name = "fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+aster_forge_db = "=0.1.0-alpha.6"
+
+# Test-only features belong here, where they never reach a release build.
+[dev-dependencies]
+aster_forge_db = { version = "=0.1.0-alpha.6", features = ["database-container-tests"] }

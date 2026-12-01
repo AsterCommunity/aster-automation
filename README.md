@@ -18,6 +18,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - Configuration validation without runtime dependencies or generated bundles.
 - A shared clippy `disallowed-methods` contract that keeps raw SeaORM transaction, locking and error-inspection entry points behind their AsterForge replacements, gated by the locked `aster_forge_db` version.
 - An opt-in guard that rejects Rust code classifying errors by their message text, with reasoned, audited exemptions.
+- An opt-in guard that rejects test-only crate features, such as `aster_forge_db/test-support`, in the normal feature graph of a shipping build, naming the member and the dependency path that enables them.
 - Adoption issues in opt-in downstream repositories after an AsterForge release batch is published, one per repository and batch, with the crates to update, the upgrade command, breaking changes and the clippy contract entries the update starts to require.
 
 ## Trust boundary
@@ -50,12 +51,14 @@ Supported modes:
 - `milestone-dashboard`
 - `sync-clippy-contract` — from a scheduled default-branch run, opens or refreshes the `aster-automation/clippy-contract` pull request when the managed `clippy.toml` block is out of date, and closes it once the default branch is in sync
 - `forge-adoption-issues` — AsterForge only: run after a release batch is published, from a full-history checkout of the release commit. For every repository in `forgeAdoption.subscribers` whose default-branch `Cargo.lock` locks an older version of a published crate, opens one adoption issue (or updates the one for this release) listing those crates old → new, the `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p ...` command, the breaking and behavior changes, the clippy contract entries the new `aster_forge_db` version starts to require, and the other changelog entries of the batch; older adoption issues that are still open get one comment linking the new one. Set `dry-run: true` to print the issues without writing
+- `check-test-only-features` — runs the [test-only feature guard](#test-only-feature-guard) on the workspace whose root `Cargo.toml` is the `manifest-path` input (absolute or relative to `GITHUB_WORKSPACE`), with every member shipping; for workspaces that exist only during the job, such as a project generated from a template
 - `validate-config`
 - `validate-repository` — additionally rejects path patterns in `labels.rules` and `workflows` that match no tracked file, so renamed or deleted directories cannot silently disable labels and CI triggers
 - `validate-repository` — additionally requires every `workflows` rule to describe exactly when its workflow runs for a pull request; see [Workflow rules](#workflow-rules)
 
 - `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the `aster_forge_db` version in `Cargo.lock`; run `node scripts/clippy-contract.ts sync <repository>` from the pinned revision to update it
 - `validate-repository` with `messageClassificationGuard` — additionally rejects Rust code that classifies errors by their message text; see [Message classification guard](#message-classification-guard)
+- `validate-repository` with `testOnlyFeatureGuard` — additionally rejects test-only crate features in a shipping build; see [Test-only feature guard](#test-only-feature-guard)
 
 ### Workflow rules
 
@@ -111,6 +114,42 @@ A finding that cannot be fixed yet needs an explicit, reasoned exemption, a plai
 
 A marker exempts the findings whose expression has it on one of its lines, the findings directly below its comment block, the findings in the head of the statement directly below its comment block (up to the statement's first `{` or `;`, so one marker covers an `if a || b || c {` condition), or, when it is in the comment and attribute lines directly above a `fn`, every finding in that function. Link the issue tracking the removal; removing the marker is part of closing it. Validation fails, naming `file:line`, the matched form and the source, with a link to this section, for every finding without a marker, every marker without a reason, and every marker that exempts nothing, so stale markers are removed once the code is fixed.
 
+### Test-only feature guard
+
+Some crates have features that exist only for tests and turn on code in whatever they are compiled into: `aster_forge_db/test-support` makes `pause_point!` live and enables the `interleave` scenario API and `fail_commit`, and `database-container-tests` implies it. Products enable them in `[dev-dependencies]` only. With Cargo resolver 2 or later, dev-dependency features never reach a non-test build, but one workspace member that enables such a feature in normal `[dependencies]` makes Cargo's feature unification compile it into the release binary, without any error. [`contracts/test-only-features.json`](contracts/test-only-features.json) lists these features per crate, each entry with the first release of the crate in which they are test-only (`since`):
+
+```json
+{ "crate": "aster_forge_db", "features": ["test-support", "database-container-tests"], "since": "0.1.0-alpha.6" }
+```
+
+Enable the guard in `validate-repository`:
+
+```json
+"testOnlyFeatureGuard": {
+  "manifestPath": "Cargo.toml",
+  "exclude": ["my_test_helpers"]
+}
+```
+
+Both fields are optional; `{}` checks the workspace of the root `Cargo.toml` with every member shipping. `exclude` lists, by package name, members that never ship, such as a `publish = false` crate of test helpers; each must be a workspace member, and a new member ships until it is excluded. Excluding a member removes it as a starting point, not from the graph: a shipping member that depends on it normally still fails.
+
+For every locked copy of a listed crate the contract applies to (its own workspace member always, a registry or git copy from `since`; a crate that is not in `Cargo.lock` is skipped), the guard asks Cargo for the inverted feature graph of the shipping members with normal edges only, every feature of every shipping member and every target platform:
+
+```bash
+cargo tree --locked --workspace [--exclude <member> ...] --all-features --target all \
+  --edges features,normal --invert <crate>@<version> --prefix depth
+```
+
+`cargo metadata` cannot answer this: it reports one feature set per package with dev-dependencies unified in. Each path from a listed feature to a shipping member or member feature fails validation, one line per member and feature with the shortest path, for example:
+
+```text
+app: aster_forge_db 0.1.0-alpha.6 feature "test-support" via app/default -> app v0.1.0 -> lib/default -> lib v0.1.0 -> aster_forge_db/database-container-tests -> aster_forge_db/test-support
+```
+
+This covers a direct normal dependency, a dependency through another member or any other crate, a feature implied by another feature, a member feature that forwards a test-only feature (all member features are checked, since any of them may be in a release build), and a platform-specific dependency. A test-only crate's own features selected on the command line are not activations, so AsterForge's own tests can build `aster_forge_db` with them. The guard rejects a workspace on resolver 1 (a virtual workspace without `resolver`, or an edition before 2021), where dev-dependency features do reach normal builds and the graph would not show them, and a workspace without `Cargo.lock`; it never updates the lockfile.
+
+The guard runs cargo, so the job needs a Rust toolchain on `PATH` (GitHub-hosted Ubuntu runners have one; a `rust-toolchain.toml` is honoured) and network access to download the crates Cargo needs to read their manifests. It fails when cargo is missing rather than skipping the check. The `check-test-only-features` mode runs the same check on a workspace outside the repository's configuration, such as a project generated from a template.
+
 ### Forge adoption issues
 
 AsterForge lists its opt-in downstream repositories in `forgeAdoption`:
@@ -149,7 +188,7 @@ The action is written in TypeScript and has no build step: the runner's `node24`
 
 - `src/` holds the action, `scripts/` the maintainer CLI and `test/` the `node --test` suite, all as `.ts`.
 - Only erasable TypeScript is allowed (no `enum`, `namespace`, parameter properties or decorators), and relative imports use the `.ts` extension. `tsconfig.json` enforces both with `erasableSyntaxOnly` and `allowImportingTsExtensions`.
-- Untrusted JSON (configuration, event payloads, GitHub API responses, the clippy contract) enters as `unknown` and is narrowed by the decoders in `src/decode.ts`, `src/config.ts` and `src/github-types.ts`; the types are derived from those checks.
+- Untrusted JSON (configuration, event payloads, GitHub API responses, the clippy and test-only feature contracts, `cargo metadata` output) enters as `unknown` and is narrowed by the decoders in `src/decode.ts`, `src/config.ts` and `src/github-types.ts`; the types are derived from those checks.
 - `typescript` and `@types/node` are development dependencies used only for type checking.
 
 Requires Node.js 24 or newer.
@@ -159,7 +198,9 @@ npm ci
 npm run validate   # tsc --noEmit, then node --test test/*.test.ts
 ```
 
-The `Self-test` workflow runs the action from the checkout (`uses: ./`) on a GitHub-hosted runner in `validate-config` mode, and in `validate-repository` mode against the fixture repository in `test/fixtures/repository`, then runs the same validation.
+The test-only feature tests run cargo (offline) on generated workspaces whose crates.io dependencies come from a vendored directory source, so they need a Rust toolchain.
+
+The `Self-test` workflow runs the action from the checkout (`uses: ./`) on a GitHub-hosted runner in `validate-config` mode, and in `validate-repository` mode against the fixture repository in `test/fixtures/repository` (including the test-only feature guard with the runner's cargo), requires `check-test-only-features` to reject `test/fixtures/test-only-features-violation`, then runs the same validation.
 
 ## Versioning
 

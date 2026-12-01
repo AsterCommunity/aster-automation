@@ -6,8 +6,9 @@
  * exactly its configured paths, and to be subscribed by the `CI Diagnostics`
  * workflow, every automation caller to use one immutable full-SHA pin, every
  * configured path pattern to match a tracked file, and (when configured) the
- * clippy contract block to be in sync and the configured Rust files to pass
- * the message-classification guard.
+ * clippy contract block to be in sync, the configured Rust files to pass the
+ * message-classification guard and the shipping workspace members to enable
+ * no test-only feature.
  */
 
 import { readdir, readFile } from "node:fs/promises";
@@ -21,6 +22,8 @@ import type { AutomationConfig } from "./config.ts";
 import { errorMessage } from "./github-client.ts";
 import { validateMessageClassification } from "./message-classification.ts";
 import type { MessageClassificationValidation } from "./message-classification.ts";
+import { checkTestOnlyFeatures } from "./test-only-features.ts";
+import type { TestOnlyFeatureValidation } from "./test-only-features.ts";
 import { ALL_PATHS, pullRequestPaths, workflowName } from "./workflow-triggers.ts";
 import type { PullRequestPaths } from "./workflow-triggers.ts";
 
@@ -45,6 +48,7 @@ export interface RepositoryContractResult {
   deadPathPatterns: number;
   clippyContract: ClippyValidation | null;
   messageClassification: MessageClassificationValidation | null;
+  testOnlyFeatures: TestOnlyFeatureValidation | null;
 }
 
 // One workflow file with a top-level `name:`.
@@ -173,6 +177,12 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
   const messageClassification = config.messageClassificationGuard
     ? await validateMessageClassification({ workspace, patterns: config.messageClassificationGuard.paths, trackedFiles })
     : null;
+  const testOnlyFeatures = config.testOnlyFeatureGuard
+    ? await checkTestOnlyFeatures({
+      manifestPath: join(workspace, config.testOnlyFeatureGuard.manifestPath ?? "Cargo.toml"),
+      exclude: config.testOnlyFeatureGuard.exclude,
+    })
+    : null;
   return {
     outcome: "validated_repository_contract",
     workflowCount: workflows.length,
@@ -181,5 +191,6 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
     deadPathPatterns: dead.length,
     clippyContract: clippy,
     messageClassification,
+    testOnlyFeatures,
   };
 }

@@ -5,6 +5,7 @@
  */
 
 import { appendFile, readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 
 import { runCiDiagnostics } from "./ci-diagnostics.ts";
 import { syncClippyContractPull } from "./clippy-sync.ts";
@@ -16,9 +17,10 @@ import { runPrAutomation } from "./pr-automation.ts";
 import { updateReadiness } from "./pr-readiness.ts";
 import { validateRepositoryContract } from "./repository-contract.ts";
 import { reconcileRepository, updateMilestoneDashboard } from "./repository-reconcile.ts";
+import { checkTestOnlyFeatures } from "./test-only-features.ts";
 
 /** Modes that only read the checkout and need no token or event. */
-const OFFLINE_MODES = ["validate-config", "validate-repository"] as const;
+const OFFLINE_MODES = ["validate-config", "validate-repository", "check-test-only-features"] as const;
 
 /** Modes that call the GitHub API for the triggering event. */
 const API_MODES = [
@@ -67,6 +69,13 @@ async function runOffline(mode: OfflineMode, config: Awaited<ReturnType<typeof l
       return { outcome: "validated_config" };
     case "validate-repository":
       return validateRepositoryContract({ workspace: requireEnv("GITHUB_WORKSPACE"), config });
+    case "check-test-only-features": {
+      // A workspace that exists only during the job, such as a generated
+      // template, so the path may lie outside the checkout.
+      const manifestPath = input("MANIFEST-PATH");
+      if (!manifestPath) throw new Error("check-test-only-features requires the manifest-path input");
+      return checkTestOnlyFeatures({ manifestPath: resolve(requireEnv("GITHUB_WORKSPACE"), manifestPath) });
+    }
   }
 }
 
