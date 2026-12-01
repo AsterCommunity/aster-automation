@@ -107,6 +107,19 @@ test("trigger syntax the reader cannot interpret is rejected, not guessed", () =
   );
 });
 
+test("a tab used as indentation anywhere inside on: is rejected", () => {
+  // A column-0 tab must not end on.pull_request and leave it unfiltered.
+  assert.throws(() => pullRequestPaths("on:\n  pull_request:\n\tpaths: [src/**]\n"), /on: uses tab indentation, which is not valid YAML: "paths: \[src\/\*\*\]"/);
+  // A tab after leading spaces.
+  assert.throws(() => pullRequestPaths(workflow("on:", "  pull_request:", "    \tpaths: [src/**]")), /on: uses tab indentation/);
+  // A tab-indented line that would otherwise read as a new top-level key.
+  assert.throws(() => pullRequestPaths(workflow("on:", "  pull_request:", "    paths: [a]", "\tjobs:", "jobs:")), /on: uses tab indentation, which is not valid YAML: "jobs:"/);
+  assert.throws(() => pullRequestPaths(workflow("on: pull_request", "\tpaths: [a]")), /on: uses tab indentation/);
+  // Nor is a tab-indented `on:` or `name:` taken for the top-level key.
+  assert.deepEqual(pullRequestPaths(workflow("\ton: pull_request")), { kind: "none" });
+  assert.equal(workflowName(workflow("\tname: Tabbed", "name: Real")), "Real");
+});
+
 test("tabs outside on:, such as in a run script, are content", () => {
   const source = workflow("name: Release", "on:", "  pull_request:", "    paths: [src/**]", "jobs:", "  build:", "    steps:", "      - run: |", "          printf 'a\tb'", "          \techo tabbed");
   assert.equal(workflowName(source), "Release");

@@ -102,7 +102,7 @@ function logicalLines(source: string): Line[] {
     if (text.trim() === "") continue;
     // Tabs are recorded rather than rejected here: block scalar content such
     // as a `run: |` script may legally contain them. Only lines this reader
-    // interprets reject them.
+    // interprets reject them, and tab-indented lines are never top-level keys.
     const indent = /^ */.exec(text)?.[0].length ?? 0;
     lines.push({ indent, text: text.trimStart(), tab: text[indent] === "\t" });
   }
@@ -123,14 +123,18 @@ function parseEntry(text: string): { key: string; value: string } | undefined {
 }
 
 // End of the lines nested under `lines[index]`: deeper lines, plus a block
-// sequence written at the key's own indent (`paths:` followed by `- a`).
+// sequence written at the key's own indent (`paths:` followed by `- a`). A
+// line indented with a tab never ends a block, whatever its space count: a
+// tab is not YAML indentation, so it stays inside the block that precedes it
+// (where the `on:` check rejects it) instead of silently closing that block,
+// for example `\tpaths:` at column 0 under `pull_request:`.
 function nestedEnd(lines: readonly Line[], index: number, limit: number): number {
   const indent = lines[index]?.indent ?? 0;
   let end = index + 1;
   while (end < limit) {
     const line = lines[end];
     if (!line) break;
-    if (line.indent > indent) end += 1;
+    if (line.indent > indent || line.tab) end += 1;
     else if (line.indent === indent && isSequenceItem(line.text) && !isSequenceItem(lines[index]?.text ?? "")) end += 1;
     else break;
   }
@@ -288,7 +292,7 @@ function eventPaths(document: Document, event: Entry): PullRequestPaths {
 function onEntry(lines: readonly Line[]): Entry | undefined {
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    if (!line || line.indent !== 0) continue;
+    if (!line || line.indent !== 0 || line.tab) continue;
     const entry = parseEntry(line.text);
     if (entry?.key === "on") return { ...entry, start: index + 1, end: nestedEnd(lines, index, lines.length) };
   }
@@ -303,7 +307,7 @@ function onEntry(lines: readonly Line[]): Entry | undefined {
  */
 export function workflowName(source: string): string | undefined {
   for (const line of logicalLines(source)) {
-    if (line.indent !== 0) continue;
+    if (line.indent !== 0 || line.tab) continue;
     const entry = parseEntry(line.text);
     if (entry?.key === "name" && !isNull(entry.value)) return unquote(entry.value, "name");
   }
