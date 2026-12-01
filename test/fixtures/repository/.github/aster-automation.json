@@ -57,5 +57,8 @@
     "title": "Fixture release dashboard",
     "milestones": []
   },
-  "diagnosticHints": []
+  "diagnosticHints": [],
+  "messageClassificationGuard": {
+    "paths": ["src/**/*.rs"]
+  }
 }
