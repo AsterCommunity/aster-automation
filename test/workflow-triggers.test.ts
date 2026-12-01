@@ -58,7 +58,7 @@ test("pull-request paths resolve an alias anchored inside on:", () => {
     "    paths: *paths",
   );
   assert.deepEqual(pullRequestPaths(source), { kind: "filtered", paths: ["release-plan.json", "tools/**"] });
-  assert.throws(() => pullRequestPaths(workflow("on:", "  pull_request:", "    paths: *missing")), /alias \*missing, which is not anchored inside on:/);
+  assert.throws(() => pullRequestPaths(workflow("on:", "  pull_request:", "    paths: *missing")), /alias \*missing, which is not anchored earlier inside on:/);
 });
 
 test("a pull-request event without a paths filter runs for every pull request", () => {
@@ -99,7 +99,44 @@ test("trigger syntax the reader cannot interpret is rejected, not guessed", () =
   assert.throws(() => pullRequestPaths(workflow("on:", "  pull_request:", "    paths: [[a]]")), /nests flow collections/);
   assert.throws(() => pullRequestPaths(workflow("on:", "  pull_request:", "    paths:", "      - a: b")), /sequence of scalars/);
   assert.throws(() => pullRequestPaths(workflow("on:", "  pull_request:", "    paths: ['unterminated")), /unterminated/);
-  assert.throws(() => pullRequestPaths(workflow("on:", "\tpull_request:")), /tab indentation/);
+  assert.throws(() => pullRequestPaths(workflow("on:", "  \tpull_request:")), /tab indentation/);
+  // A later event's unreadable filter is reported even after an unfiltered one.
+  assert.throws(
+    () => pullRequestPaths(workflow("on:", "  pull_request:", "  pull_request_target:", "    paths-ignore: [docs/**]")),
+    /on\.pull_request_target uses paths-ignore/,
+  );
+});
+
+test("tabs outside on:, such as in a run script, are content", () => {
+  const source = workflow("name: Release", "on:", "  pull_request:", "    paths: [src/**]", "jobs:", "  build:", "    steps:", "      - run: |", "          printf 'a\tb'", "          \techo tabbed");
+  assert.equal(workflowName(source), "Release");
+  assert.deepEqual(pullRequestPaths(source), { kind: "filtered", paths: ["src/**"] });
+});
+
+test("quotes inside a plain scalar do not hide a comment", () => {
+  assert.deepEqual(
+    pullRequestPaths(workflow("on:", "  pull_request:", "    paths:", "      - it's/** # sources", "      - \"a\\\"#b\" # escaped")),
+    { kind: "filtered", paths: ["it's/**", "a\"#b"] },
+  );
+  assert.deepEqual(pullRequestPaths(workflow("on:", "  pull_request:", "    paths: [it's/**, 'x,y'] # flow")), { kind: "filtered", paths: ["it's/**", "x,y"] });
+});
+
+test("an alias resolves to the closest preceding anchor of its name", () => {
+  const source = workflow(
+    "on:",
+    "  push:",
+    "    paths: &paths [a/**]",
+    "    branches: &paths [b/**]",
+    "  pull_request:",
+    "    paths: *paths",
+    "  workflow_run:",
+    "    workflows: &paths [c/**]",
+  );
+  assert.deepEqual(pullRequestPaths(source), { kind: "filtered", paths: ["b/**"] });
+  assert.throws(
+    () => pullRequestPaths(workflow("on:", "  pull_request:", "    paths: *later", "  push:", "    paths: &later [a]")),
+    /alias \*later, which is not anchored earlier inside on:/,
+  );
 });
 
 test("workflow names are unquoted and comments removed", () => {

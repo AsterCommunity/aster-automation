@@ -38,6 +38,8 @@ export type PullRequestPaths =
 interface Line {
   indent: number;
   text: string;
+  /** Whether a tab follows the indentation spaces. */
+  tab: boolean;
 }
 
 // A `key: value` entry of a block mapping. `value` is the inline text after
@@ -56,16 +58,36 @@ interface Document {
   on: Entry;
 }
 
+// Whether the quote at `text[index]` starts a quoted scalar. Quotes only
+// open a scalar at its first character (after indentation, `- `, `: `, `[`
+// or `,`); inside a plain scalar such as `it's/**` they are content.
+function opensQuote(text: string, index: number): boolean {
+  const char = text[index];
+  return (char === "'" || char === '"') && (index === 0 || /[\s,[{]/.test(text[index - 1] ?? ""));
+}
+
+// Advances the quote state over `text[index]`: a single-quoted scalar ends at
+// a `'` (an escaped `''` closes and reopens it), a double-quoted one at an
+// unescaped `"`.
+function nextQuote(text: string, index: number, quote: string | undefined): { quote: string | undefined; skip: number } {
+  const char = text[index];
+  if (quote === '"' && char === "\\") return { quote, skip: 1 };
+  if (quote) return { quote: char === quote ? undefined : quote, skip: 0 };
+  return { quote: opensQuote(text, index) ? char : undefined, skip: 0 };
+}
+
 // Removes a `#` comment that starts the line or follows whitespace outside
 // quotes; `#` inside a scalar (`a#b`, `'#'`) is content.
 function stripComment(line: string): string {
   let quote: string | undefined;
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
-    if (quote) {
-      if (char === quote) quote = undefined;
-    } else if (char === "'" || char === '"') {
-      quote = char;
+    const inside = quote !== undefined;
+    const step = nextQuote(line, index, quote);
+    quote = step.quote;
+    index += step.skip;
+    if (inside || quote) {
+      continue;
     } else if (char === "#" && (index === 0 || /\s/.test(line[index - 1] ?? ""))) {
       return line.slice(0, index);
     }
@@ -76,11 +98,13 @@ function stripComment(line: string): string {
 function logicalLines(source: string): Line[] {
   const lines: Line[] = [];
   for (const raw of source.split(/\r?\n/)) {
-    if (/^ *\t/.test(raw)) throw new Error("tab indentation is not valid YAML");
     const text = stripComment(raw).trimEnd();
     if (text.trim() === "") continue;
-    const indent = text.length - text.trimStart().length;
-    lines.push({ indent, text: text.trimStart() });
+    // Tabs are recorded rather than rejected here: block scalar content such
+    // as a `run: |` script may legally contain them. Only lines this reader
+    // interprets reject them.
+    const indent = /^ */.exec(text)?.[0].length ?? 0;
+    lines.push({ indent, text: text.trimStart(), tab: text[indent] === "\t" });
   }
   return lines;
 }
@@ -157,11 +181,18 @@ function flowSequence(text: string, context: string): string[] {
   const items: string[] = [];
   let quote: string | undefined;
   let current = "";
-  for (const char of inner) {
-    if (quote) {
-      if (char === quote) quote = undefined;
-    } else if (char === "'" || char === '"') {
-      quote = char;
+  for (let index = 0; index < inner.length; index += 1) {
+    const char = inner[index] ?? "";
+    const inside = quote !== undefined;
+    const step = nextQuote(inner, index, quote);
+    quote = step.quote;
+    if (step.skip > 0) {
+      current += inner.slice(index, index + 2);
+      index += 1;
+      continue;
+    }
+    if (inside || quote) {
+      // Quoted content, including the quotes, is kept for `unquote`.
     } else if (char === "[" || char === "]" || char === "{" || char === "}") {
       throw new Error(`${context} nests flow collections: ${text}`);
     } else if (char === ",") {
@@ -191,7 +222,7 @@ function sequenceValue(document: Document, entry: Entry, context: string): strin
   const alias = /^\*([^\s]+)$/.exec(value);
   if (alias) {
     if (entry.start < entry.end) throw new Error(`${context} has both an alias and nested lines`);
-    return sequenceValue(document, anchorEntry(document, alias[1] ?? "", context), context);
+    return sequenceValue(document, anchorEntry(document, alias[1] ?? "", entry.start - 1, context), context);
   }
   if (value.startsWith("[")) {
     if (!value.endsWith("]")) throw new Error(`${context} has an unterminated flow sequence: ${value}`);
@@ -217,10 +248,11 @@ function sequenceValue(document: Document, entry: Entry, context: string): strin
   return items;
 }
 
-// The entry inside the `on:` block whose value starts with `&name`.
-function anchorEntry(document: Document, name: string, context: string): Entry {
+// The entry inside the `on:` block whose value starts with `&name`. As in
+// YAML, an alias refers to the closest preceding anchor of that name.
+function anchorEntry(document: Document, name: string, before: number, context: string): Entry {
   const { lines, on } = document;
-  for (let index = on.start; index < on.end; index += 1) {
+  for (let index = Math.min(before, on.end) - 1; index >= on.start; index -= 1) {
     const line = lines[index];
     const entry = line ? parseEntry(line.text) : undefined;
     if (!entry) continue;
@@ -228,7 +260,7 @@ function anchorEntry(document: Document, name: string, context: string): Entry {
       return { ...entry, start: index + 1, end: nestedEnd(lines, index, on.end) };
     }
   }
-  throw new Error(`${context} uses alias *${name}, which is not anchored inside on:`);
+  throw new Error(`${context} uses alias *${name}, which is not anchored earlier inside on:`);
 }
 
 // The paths filter of one `pull_request` or `pull_request_target` event.
@@ -295,6 +327,8 @@ export function pullRequestPaths(source: string): PullRequestPaths {
   const lines = logicalLines(source);
   const on = onEntry(lines);
   if (!on) return { kind: "none" };
+  const tabbed = lines.slice(on.start, on.end).find((line) => line.tab);
+  if (tabbed) throw new Error(`on: uses tab indentation, which is not valid YAML: "${tabbed.text}"`);
   const isPullRequestEvent = (event: string) => PULL_REQUEST_EVENTS.some((name) => name === event);
   // `on: pull_request` or `on: [push, pull_request]` run for every pull request.
   if (on.start === on.end) {
@@ -309,10 +343,12 @@ export function pullRequestPaths(source: string): PullRequestPaths {
   }
   const events = mappingEntries(lines, on.start, on.end, "on").filter((event) => isPullRequestEvent(event.key));
   if (events.length === 0) return { kind: "none" };
+  // Every event is read before deciding, so an unreadable filter on one event
+  // is reported even when another runs for every pull request.
+  const results = events.map((event) => eventPaths(document, event));
+  if (results.some((result) => result.kind === "all")) return { kind: "all" };
   const paths: string[] = [];
-  for (const event of events) {
-    const result = eventPaths(document, event);
-    if (result.kind === "all") return result;
+  for (const result of results) {
     if (result.kind === "filtered") paths.push(...result.paths.filter((path) => !paths.includes(path)));
   }
   return { kind: "filtered", paths };
