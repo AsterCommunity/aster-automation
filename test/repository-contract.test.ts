@@ -14,8 +14,13 @@ import { errorMessage } from "../src/github-client.ts";
 import { config } from "./fixture-config.ts";
 import { defined } from "./support.ts";
 
-function workflowSource(name: string, pin: string): string {
-  return `name: ${name}\nuses: AsterCommunity/aster-automation@${pin}\n`;
+// A workflow that runs for pull requests on exactly `paths`; `["**"]` is
+// written as a trigger without a paths filter.
+function workflowSource(name: string, pin: string, paths: readonly string[]): string {
+  const trigger = paths.length === 1 && paths[0] === "**"
+    ? "  pull_request:\n"
+    : `  pull_request:\n    paths:\n${paths.map((path) => `      - '${path}'`).join("\n")}\n`;
+  return `name: ${name}\non:\n  push:\n    branches: [main]\n${trigger}uses: AsterCommunity/aster-automation@${pin}\n`;
 }
 
 function diagnosticsSource(names: readonly string[], pin: string): string {
@@ -24,17 +29,20 @@ function diagnosticsSource(names: readonly string[], pin: string): string {
 
 // Builds a minimal tracked git workspace whose workflow files satisfy the
 // contract checks, plus the given repository files for the path audit.
-async function contractWorkspace({ rules, workflows, files }: {
+// `sources` overrides the generated file of a workflow, keyed by its name.
+async function contractWorkspace({ rules, workflows, files, sources = {} }: {
   rules: AutomationConfig["labels"]["rules"];
   workflows: AutomationConfig["workflows"];
   files: readonly string[];
+  sources?: Readonly<Record<string, string>>;
 }): Promise<{ workspace: string; config: AutomationConfig }> {
   const workspace = await mkdtemp(join(tmpdir(), "aster-automation-contract-"));
   const pin = "c".repeat(40);
   const root = join(workspace, ".github", "workflows");
   mkdirSync(root, { recursive: true });
   for (const workflow of workflows) {
-    writeFileSync(join(root, `${workflow.name.replaceAll(" ", "-")}.yml`), workflowSource(workflow.name, pin));
+    const source = sources[workflow.name] ?? workflowSource(workflow.name, pin, workflow.paths);
+    writeFileSync(join(root, `${workflow.name.replaceAll(" ", "-")}.yml`), source);
   }
   writeFileSync(join(root, "ci-diagnostics.yml"), diagnosticsSource(workflows.map((workflow) => workflow.name), pin));
   for (const file of files) {
@@ -118,6 +126,167 @@ test("the committed fixture repository satisfies the contract", async () => {
     assert.equal(result.outcome, "validated_repository_contract");
     assert.equal(result.deadPathPatterns, 0);
     assert.deepEqual(result.mutableActionPins, []);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+const PIN = "c".repeat(40);
+
+// Runs the contract on a workspace and returns the rejection message.
+async function contractError(input: Parameters<typeof contractWorkspace>[0]): Promise<string> {
+  const { workspace, config: minimal } = await contractWorkspace(input);
+  try {
+    let message = "";
+    await assert.rejects(validateRepositoryContract({ workspace, config: minimal }), (error: unknown) => {
+      message = errorMessage(error);
+      return true;
+    });
+    return message;
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+}
+
+test("repository contract rejects a configured workflow without a workflow file", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    const missing = { ...minimal, workflows: [...minimal.workflows, { name: "Ghost", paths: ["src/live.rs"] }] };
+    await assert.rejects(validateRepositoryContract({ workspace, config: missing }), /configured workflows do not exist: Ghost/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("repository contract rejects a configured workflow that never runs for pull requests", async () => {
+  const message = await contractError({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "Release", paths: ["src/live.rs"] }, { name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+    sources: { Release: `name: Release\non:\n  push:\n    tags: ['v*']\n  workflow_dispatch:\nuses: AsterCommunity/aster-automation@${PIN}\n` },
+  });
+  assert.match(message, /^configured workflows disagree with their pull-request triggers: /);
+  assert.match(message, /Release \(Release\.yml\): has no pull_request or pull_request_target trigger, so PR Gate would wait for it forever/);
+  assert.doesNotMatch(message, /W \(/);
+});
+
+test("repository contract lists every path that only the config or only the workflow has", async () => {
+  const message = await contractError({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [
+      { name: "W", paths: ["src/live.rs", "src/config-only.rs"] },
+      { name: "V", paths: ["src/live.rs"] },
+    ],
+    files: ["src/live.rs", "src/config-only.rs", "build.rs", "deny.toml"],
+    sources: {
+      W: `name: W\non:\n  pull_request:\n    paths:\n      - 'src/live.rs'\n      - 'build.rs'\nuses: AsterCommunity/aster-automation@${PIN}\n`,
+      V: `name: V\non:\n  pull_request:\n    paths: [src/live.rs, "deny.toml"]\nuses: AsterCommunity/aster-automation@${PIN}\n`,
+    },
+  });
+  assert.match(message, /W \(W\.yml\): paths only in the workflow: build\.rs/);
+  assert.match(message, /W \(W\.yml\): paths only in the config: src\/config-only\.rs/);
+  assert.match(message, /V \(V\.yml\): paths only in the workflow: deny\.toml/);
+  assert.doesNotMatch(message, /V \(V\.yml\): paths only in the config/);
+});
+
+test("repository contract compares paths as a set and reads aliased pull_request paths", async () => {
+  const source = [
+    "name: W",
+    "on:",
+    "  push:",
+    "    paths: &paths",
+    "      - 'b/**'",
+    "      - 'a/**'",
+    "  pull_request:",
+    "    paths: *paths",
+    `uses: AsterCommunity/aster-automation@${PIN}`,
+    "",
+  ].join("\n");
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["a/**"] }],
+    workflows: [{ name: "W", paths: ["a/**", "b/**"] }],
+    files: ["a/x", "b/x"],
+    sources: { W: source },
+  });
+  try {
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).outcome, "validated_repository_contract");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("repository contract writes a workflow without a paths filter as **", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["**"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).outcome, "validated_repository_contract");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+  const message = await contractError({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+    sources: { W: `name: W\non: [push, pull_request]\nuses: AsterCommunity/aster-automation@${PIN}\n` },
+  });
+  assert.match(message, /W \(W\.yml\): runs for every pull request \(no paths filter\), so its rule paths must be exactly \["\*\*"\]/);
+});
+
+test("repository contract accepts pull_request_target as a pull-request trigger", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+    sources: { W: `name: W\non:\n  pull_request_target:\n    paths: ['src/live.rs']\nuses: AsterCommunity/aster-automation@${PIN}\n` },
+  });
+  try {
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).outcome, "validated_repository_contract");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("repository contract ignores push-only workflows that have no rule", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    const root = join(workspace, ".github", "workflows");
+    writeFileSync(join(root, "release.yml"), `name: Release\non:\n  push:\n    tags: ['v*']\nuses: AsterCommunity/aster-automation@${PIN}\n`);
+    writeFileSync(join(root, "docs.yml"), `name: Deploy Documentation\non:\n  release:\n  workflow_dispatch:\n`);
+    const result = await validateRepositoryContract({ workspace, config: minimal });
+    assert.equal(result.outcome, "validated_repository_contract");
+    assert.equal(result.workflowCount, 4);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("repository contract rejects an unreadable trigger and duplicate workflow names", async () => {
+  const ignored = await contractError({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+    sources: { W: `name: W\non:\n  pull_request:\n    paths-ignore: ['docs/**']\nuses: AsterCommunity/aster-automation@${PIN}\n` },
+  });
+  assert.match(ignored, /W \(W\.yml\): cannot read its pull-request trigger: on\.pull_request uses paths-ignore/);
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    writeFileSync(join(workspace, ".github", "workflows", "copy.yml"), workflowSource("W", PIN, ["src/live.rs"]));
+    await assert.rejects(validateRepositoryContract({ workspace, config: minimal }), /W: several workflow files have this name \(W\.yml, copy\.yml\)/);
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

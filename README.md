@@ -51,8 +51,20 @@ Supported modes:
 - `forge-adoption-issues` — AsterForge only: run after a release batch is published, from a full-history checkout of the release commit. For every repository in `forgeAdoption.subscribers` whose default-branch `Cargo.lock` locks an older version of a published crate, opens one adoption issue (or updates the one for this release) listing those crates old → new, the `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p ...` command, the breaking and behavior changes, the clippy contract entries the new `aster_forge_db` version starts to require, and the other changelog entries of the batch; older adoption issues that are still open get one comment linking the new one. Set `dry-run: true` to print the issues without writing
 - `validate-config`
 - `validate-repository` — additionally rejects path patterns in `labels.rules` and `workflows` that match no tracked file, so renamed or deleted directories cannot silently disable labels and CI triggers
+- `validate-repository` — additionally requires every `workflows` rule to describe exactly when its workflow runs for a pull request; see [Workflow rules](#workflow-rules)
 
 - `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the `aster_forge_db` version in `Cargo.lock`; run `node scripts/clippy-contract.ts sync <repository>` from the pinned revision to update it
+
+### Workflow rules
+
+`PR Gate` waits for every workflow in `workflows` whose `paths` match a changed file of the pull request, so each rule must say exactly when GitHub starts that workflow for a pull request. `validate-repository` reads the workflow file whose top-level `name:` is the rule's `name` and rejects, listing every mismatch of every rule:
+
+- a rule whose workflow has neither a `pull_request` nor a `pull_request_target` trigger (a tag-only release, a scheduled benchmark, a docs deploy): the gate would wait for it forever. Remove the rule; workflows that do not run for pull requests stay out of `workflows` (they can still be subscribed by `CI Diagnostics`);
+- a path only the workflow has: the gate would pass before that run finishes;
+- a path only the rule has: the gate would wait for a run that never starts;
+- several workflow files with the rule's name, and a trigger the reader cannot interpret (for example `paths-ignore`, which a rule cannot express).
+
+Paths are compared as sets of the literal patterns, so order does not matter but equivalent spellings do. A workflow with both pull-request events runs for the union of their `paths`. A pull-request event without a `paths` filter runs for every pull request; its rule must be exactly `"paths": ["**"]`, which matches every changed file. Branch and activity-type filters are not compared. The trigger is read without a YAML dependency, covering block and flow sequences, quoted scalars, comments, and anchors with aliases defined inside `on:` (`paths: &paths` on `push`, `paths: *paths` on `pull_request`).
 
 ### Forge adoption issues
 

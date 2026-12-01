@@ -254,7 +254,10 @@ export function validateConfig(config: unknown) {
  *   waits for, and approval and thread requirements.
  * - `labels`: label definitions, path rules for changed-file labels, and
  *   whether each label applies to issues, pull requests or both.
- * - `workflows`: path-filtered CI workflows the gate waits for, by name.
+ * - `workflows`: path-filtered CI workflows the gate waits for, by name. Each
+ *   rule's `paths` must equal its workflow's `pull_request` /
+ *   `pull_request_target` paths (`["**"]` for a workflow without a paths
+ *   filter); `validate-repository` enforces this.
  * - `linkedIssues`: label names and prefixes for linked-issue lifecycle and
  *   the `Tracking-Issue` body pattern (first capture group is the number).
  * - `incidents`: CI incident labels and the success streak that closes an
