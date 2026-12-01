@@ -129,7 +129,7 @@ test("repository contract runs the opt-in message classification guard", async (
     await assert.rejects(validateRepositoryContract({ workspace, config: guarded }), (error: unknown) => {
       const message = errorMessage(error);
       assert.match(message, /message classification guard failed \(https:\/\/github\.com\/AsterCommunity\/aster-automation\/blob\/main\/README\.md#message-classification-guard\)/);
-      assert.match(message, /src\/live\.rs:2: classifies an error by its message text \(\.to_string\(\) \.contains\(\): error\.to_string\(\)\.contains\("429"\)/);
+      assert.match(message, /src\/live\.rs:2: classifies an error by its message text: error\.to_string\(\)\.contains\("429"\) \[\.to_string\(\) \.contains\(\]/);
       return true;
     });
     writeFileSync(join(workspace, "src", "live.rs"), `// aster-allow(message-classification): provider reports no status code (#1)\n${source}`);

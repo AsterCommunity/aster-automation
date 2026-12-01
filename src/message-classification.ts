@@ -23,7 +23,8 @@
  *   case or view conversions such as `.to_ascii_lowercase()` or `.as_str()`;
  * - text test: `.contains(`, `.starts_with(`, `.ends_with(`, `.find(`,
  *   `.rfind(`, `.strip_prefix(`, `.strip_suffix(`, `==` / `!=` against a
- *   string literal (either side), `matches!(text, "…")`, `match text { "…" }`,
+ *   string literal (either side) or, unless the text is only named like a
+ *   message, against any value, `matches!(text, "…")`, `match text { "…" }`,
  *   or passing the text to an `infer*` / `classify*` function.
  *
  * Test code is skipped: files under a `tests` or `test_support` directory,
@@ -35,8 +36,10 @@
  *
  * An exception is a plain line comment
  * `// aster-allow(message-classification): <reason>` on a line of the
- * finding, in the comment lines directly above it, or in the comment and
- * attribute lines directly above the enclosing `fn` (covering its body). A
+ * finding, in the comment lines directly above it or above the statement
+ * that contains it (up to the statement's first `{` or `;`), or in the
+ * comment and attribute lines directly above the enclosing `fn` (covering
+ * its body). A
  * marker without a reason, and a marker that covers no finding, fail.
  */
 
@@ -347,6 +350,7 @@ const TEST_METHOD = /^\s*\.\s*(contains|starts_with|ends_with|find|rfind|strip_p
 // A string literal starts here: `"`, `r"`, `r#"`, `b"`, `br"`, `c"`.
 const LITERAL_START = String.raw`(?:[bc]?r#*|[bc])?"`;
 const EQUALS_LITERAL = new RegExp(String.raw`^\s*(==|!=)\s*${LITERAL_START}`);
+const EQUALS_ANY = /^\s*(==|!=)(?!=)\s*/;
 const LITERAL_EQUALS = /"#*\s*(==|!=)\s*$/;
 
 /** A rendered-text expression: where it starts and ends and what it is. */
@@ -354,13 +358,18 @@ interface RenderedText {
   start: number;
   end: number;
   form: string;
+  /**
+   * Certainly an error's text (not just named like a message), so comparing
+   * it with anything, not only a literal, is a finding.
+   */
+  certain: boolean;
 }
 
 // The rendered-text expressions of a sanitized file, before conversions.
 function renderedTexts(source: string, code: string): RenderedText[] {
   const texts: RenderedText[] = [];
-  const add = (start: number, end: number, form: string): void => {
-    texts.push({ start, end, form });
+  const add = (start: number, end: number, form: string, certain = true): void => {
+    texts.push({ start, end, form, certain });
   };
   for (const match of code.matchAll(new RegExp(String.raw`(?<![\w])${ERROR_NAME}\s*\.\s*to_string\s*\(\s*\)`, "g"))) {
     add(match.index, match.index + match[0].length, ".to_string()");
@@ -387,9 +396,10 @@ function renderedTexts(source: string, code: string): RenderedText[] {
     const original = source.slice(open, end);
     if (inline.test(original) || positional.test(code.slice(open, end))) add(match.index, end, "format!");
   }
-  // A variable or field named like a message, not a call, macro, path or type annotation.
-  for (const match of code.matchAll(new RegExp(String.raw`(?<![\w])${MESSAGE_NAME}(?![\w])(?!\s*[(!])(?!\s*::)(?!\s*:[^:])`, "g"))) {
-    add(match.index, match.index + match[0].length, `${match[0]} variable`);
+  // A variable or field named like a message, not a call, macro, path or
+  // type annotation; a field keeps its receiver (`status.error_message`).
+  for (const match of code.matchAll(new RegExp(String.raw`(?<![\w.])(?:[A-Za-z_]\w*\s*\.\s*)*(${MESSAGE_NAME})(?![\w])(?!\s*[(!])(?!\s*::)(?!\s*:[^:])`, "g"))) {
+    add(match.index, match.index + match[0].length, `${match[1] ?? "message"} variable`, false);
   }
   // A local bound from rendered text (`let marker = error.to_string();`),
   // up to the end of the enclosing block.
@@ -416,7 +426,7 @@ function renderedTexts(source: string, code: string): RenderedText[] {
     const use = new RegExp(String.raw`(?<![\w.])${name}(?![\w])(?!\s*[(!])`, "g");
     use.lastIndex = valueEnd;
     for (let found = use.exec(code); found && found.index < scopeEnd; found = use.exec(code)) {
-      bound.push({ start: found.index, end: found.index + name.length, form: `${name} (bound to ${text.form})` });
+      bound.push({ start: found.index, end: found.index + name.length, form: `${name} (bound to ${text.form})`, certain: text.certain });
     }
   }
   return [...texts, ...bound];
@@ -462,6 +472,13 @@ function findingsIn(file: string, source: string, code: string, lineOf: (offset:
       const testAt = converted + after.indexOf(equals[1] ?? "");
       const literalEnd = source.indexOf("\"", converted + equals[0].length);
       record(text.start, testAt, literalEnd < 0 ? converted + equals[0].length : literalEnd + 1, `${text.form} ${equals[1]} "…"`);
+      continue;
+    }
+    const compared = text.certain ? EQUALS_ANY.exec(after) : null;
+    if (compared) {
+      const testAt = converted + after.indexOf(compared[1] ?? "");
+      const lineEnd = code.indexOf("\n", testAt);
+      record(text.start, testAt, lineEnd < 0 ? code.length : lineEnd, `${text.form} ${compared[1]} …`);
       continue;
     }
     const before = code.slice(Math.max(0, text.start - 200), text.start);
@@ -540,12 +557,34 @@ export function scanRustSource(file: string, source: string, testFile = false): 
       }
     }
   }
+  const lineStarts = [0];
+  for (let index = 0; index < code.length; index += 1) if (code[index] === "\n") lineStarts.push(index + 1);
+  // The statement head below a marker's comment block: from the first code
+  // line after the block to the first `{` or `;` outside brackets, so one
+  // marker covers a whole `if a || b {` condition or `let x = …;`.
+  const statementBelow = (line: number): [number, number] | null => {
+    let next = line + 1;
+    while (next < lines.length && blankCode(next) && commentLines.has(next)) next += 1;
+    if (!blankCode(line) || next >= lines.length || blankCode(next)) return null;
+    const from = lineStarts[next] ?? code.length;
+    let depth = 0;
+    for (let index = from; index < code.length; index += 1) {
+      const char = code[index];
+      if (char === "(" || char === "[") depth += 1;
+      else if (char === ")" || char === "]") depth -= 1;
+      else if (depth <= 0 && (char === "{" || char === ";" || char === "}")) return [from, index];
+    }
+    return [from, code.length];
+  };
   const covered = new Set<LocatedFinding>();
   for (const marker of markers) {
     const line = marker.line - 1;
+    const statement = statementBelow(line);
     for (const finding of findings) {
       const inside = line >= finding.firstLine && line <= finding.lastLine;
-      const above = commentBlockAbove(finding.firstLine, false).has(line) || commentBlockAbove(finding.line - 1, false).has(line);
+      const above = commentBlockAbove(finding.firstLine, false).has(line)
+        || commentBlockAbove(finding.line - 1, false).has(line)
+        || (statement !== null && finding.offset >= statement[0] && finding.offset < statement[1]);
       const enclosing = functions.some((fn) => finding.offset > fn.from && finding.offset < fn.to && fn.header.has(line));
       if (inside || above || enclosing) {
         marker.uses += 1;
@@ -605,7 +644,7 @@ export function scanRustFiles(files: readonly { path: string; source: string }[]
  */
 export function messageClassificationProblems(report: MessageClassificationReport): string[] {
   return [
-    ...report.findings.map(({ file, line, form, snippet }) => `${file}:${line}: classifies an error by its message text (${form}): ${snippet}`),
+    ...report.findings.map(({ file, line, form, snippet }) => `${file}:${line}: classifies an error by its message text: ${snippet} [${form}]`),
     ...report.emptyReasons.map(({ file, line }) => `${file}:${line}: ${MESSAGE_CLASSIFICATION_MARKER} marker has no reason`),
     ...report.unusedMarkers.map(({ file, line }) => `${file}:${line}: unused ${MESSAGE_CLASSIFICATION_MARKER} marker (it covers no finding; remove it)`),
   ];

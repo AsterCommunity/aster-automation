@@ -432,7 +432,7 @@ fn b(error: &Error) -> bool {
 }
 `);
   assert.deepEqual(messageClassificationProblems(report), [
-    "src/lib.rs:6: classifies an error by its message text (.to_string() .contains(): error.to_string().contains(\"x\")",
+    "src/lib.rs:6: classifies an error by its message text: error.to_string().contains(\"x\") [.to_string() .contains(]",
     "src/lib.rs:2: unused aster-allow(message-classification) marker (it covers no finding; remove it)",
   ]);
 });
@@ -495,4 +495,47 @@ test("isTestPath recognises test locations only", () => {
   assert.equal(isTestPath("src/test_support.rs"), true);
   assert.equal(isTestPath("src/contest.rs"), false);
   assert.equal(isTestPath("src/testing.rs"), false);
+});
+
+test("an error's text compared with any value, and message fields handed to a classifier", () => {
+  const report = scan(String.raw`
+pub fn is_duplicate_name_error(err: &AsterError, name: &str) -> bool {
+    matches!(err, AsterError::ValidationError(_)) && err.message() == duplicate_name_message(name)
+}
+
+fn classify_sftp_error(error: &SftpError) -> StorageErrorKind {
+    match error {
+        SftpError::Status(status) => classify_error_message(&status.error_message),
+        _ => StorageErrorKind::Unknown,
+    }
+}
+
+fn same(message: &str, expected: &str, left: &Entry, right: &Entry) -> bool {
+    message == expected && left.message == right.message
+}
+`);
+  assert.deepEqual(report.findings.map(({ line, form }) => `${line} ${form}`), [
+    "3 .message() == …",
+    "8 classify_error_message(error_message variable)",
+  ]);
+});
+
+test("a marker above a statement covers its head up to the first block or semicolon", () => {
+  const report = scan(String.raw`
+fn map(error: DbError) -> AsterError {
+    let message = error.to_string();
+    // aster-allow(message-classification): the driver exposes no constraint name (#123)
+    if message.contains("idx_users_pending_email")
+        || message.contains("UNIQUE")
+        || message.contains("unique")
+    {
+        if message.contains("inner") {
+            return AsterError::conflict();
+        }
+    }
+    AsterError::from(error)
+}
+`);
+  assert.equal(report.allowed.length, 3);
+  assert.deepEqual(lines(report), ["src/lib.rs:9"]);
 });

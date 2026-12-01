@@ -86,7 +86,7 @@ Every pattern must match at least one tracked Rust file. A finding is rendered e
 | `.unwrap_err().to_string()`, `.expect_err(…).to_string()` | `result.unwrap_err().to_string()` |
 | `.message()` and any `*_message()` accessor | `err.message()`, `error.protocol_message()` |
 | `format!` of an error-named value | `format!("{error:?}")`, `format!("{}", err)` |
-| a variable or field named like a message | `message`, `msg`, `errmsg`, `*_message`, `*_msg`, `error_text`, `err_str`, `error_string` |
+| a variable or field named like a message | `message`, `msg`, `errmsg`, `*_message`, `*_msg`, `error_text`, `err_str`, `error_string`, `status.error_message` |
 | an error-rendering helper | `format_sdk_error(&err)`, `Self::render_error(…)`, `error_chain(err)` |
 | a local bound to any of the above | `let marker = error.to_string();` then `marker` |
 
@@ -95,7 +95,7 @@ each optionally followed by `.to_ascii_lowercase()`, `.to_lowercase()`, `.as_str
 | Text test | Example |
 | --- | --- |
 | `.contains(`, `.starts_with(`, `.ends_with(`, `.find(`, `.rfind(`, `.strip_prefix(`, `.strip_suffix(` with any argument | `message.contains(needle)`, `message.find(prefix)?` |
-| `==` / `!=` against a string literal, on either side | `msg == "timed out"`, `"busy" != error.to_string()` |
+| `==` / `!=` against a string literal, on either side; for every form but a message-named variable, against any value | `msg == "timed out"`, `"busy" != error.to_string()`, `err.message() == duplicate_name_message(name)` |
 | `matches!` or `match` with string-literal patterns | `matches!(message.as_str(), "a" \| "b")` |
 | passing it to an `infer*` / `classify*` function | `infer_storage_error_kind(error.message())` |
 
@@ -109,7 +109,7 @@ A finding that cannot be fixed yet needs an explicit, reasoned exemption, a plai
 // aster-allow(message-classification): aria2 reports these only as text under code 1 (AsterDrive#800)
 ```
 
-A marker exempts the findings whose expression has it on one of its lines, the findings directly below its comment block, or, when it is in the comment and attribute lines directly above a `fn`, every finding in that function. Link the issue tracking the removal; removing the marker is part of closing it. Validation fails, naming `file:line`, the matched form and the source, with a link to this section, for every finding without a marker, every marker without a reason, and every marker that exempts nothing, so stale markers are removed once the code is fixed.
+A marker exempts the findings whose expression has it on one of its lines, the findings directly below its comment block, the findings in the head of the statement directly below its comment block (up to the statement's first `{` or `;`, so one marker covers an `if a || b || c {` condition), or, when it is in the comment and attribute lines directly above a `fn`, every finding in that function. Link the issue tracking the removal; removing the marker is part of closing it. Validation fails, naming `file:line`, the matched form and the source, with a link to this section, for every finding without a marker, every marker without a reason, and every marker that exempts nothing, so stale markers are removed once the code is fixed.
 
 ### Forge adoption issues
 
