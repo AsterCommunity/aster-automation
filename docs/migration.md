@@ -87,7 +87,7 @@ No manual step is needed. Upgrade every caller of `ci-diagnostics` in a reposito
 
 ## Validation workflow
 
-Call modes `validate-config` and `validate-repository` after checkout. Both modes perform no GitHub writes; `validate-repository` cross-checks workflow names, diagnostics subscriptions, and the shared immutable automation pin.
+Call modes `validate-config` and `validate-repository` after checkout. Both modes perform no GitHub writes; `validate-repository` cross-checks workflow names, diagnostics subscriptions, and the shared immutable automation pin, and requires each `workflows` rule's `paths` to equal its workflow's pull-request `paths` (`["**"]` for an unfiltered workflow; workflows that never run for pull requests have no rule). See [Workflow rules](../README.md#workflow-rules).
 
 ## Acceptance
 

@@ -2,10 +2,11 @@
  * The `validate-repository` mode: read-only checks that a repository's
  * workflows match its automation configuration.
  *
- * It requires every configured workflow to exist and to be subscribed by the
- * `CI Diagnostics` workflow, every automation caller to use one immutable
- * full-SHA pin, every configured path pattern to match a tracked file, and
- * (when configured) the clippy contract block to be in sync.
+ * It requires every configured workflow to exist, to run for pull requests on
+ * exactly its configured paths, and to be subscribed by the `CI Diagnostics`
+ * workflow, every automation caller to use one immutable full-SHA pin, every
+ * configured path pattern to match a tracked file, and (when configured) the
+ * clippy contract block to be in sync.
  */
 
 import { readdir, readFile } from "node:fs/promises";
@@ -16,6 +17,9 @@ import { deadPathPatterns } from "./automation-core.ts";
 import { validateClippyContractFile } from "./clippy-contract.ts";
 import type { ClippyValidation } from "./clippy-contract.ts";
 import type { AutomationConfig } from "./config.ts";
+import { errorMessage } from "./github-client.ts";
+import { ALL_PATHS, pullRequestPaths, workflowName } from "./workflow-triggers.ts";
+import type { PullRequestPaths } from "./workflow-triggers.ts";
 
 /** A `uses:` reference pinned to something other than a full commit SHA. */
 export interface MutableActionPin {
@@ -39,10 +43,50 @@ export interface RepositoryContractResult {
   clippyContract: ClippyValidation | null;
 }
 
-// The workflow's top-level `name:`. Workflow files are matched with line
-// patterns rather than a YAML parser to keep the action dependency-free.
-function workflowName(source: string): string | undefined {
-  return source.match(/^name:\s*(.+)$/m)?.[1]?.trim();
+// One workflow file with a top-level `name:`.
+interface WorkflowFile {
+  file: string;
+  source: string;
+}
+
+/**
+ * Describes how a configured workflow rule disagrees with the workflow file
+ * of the same name. `PR Gate` waits for a configured workflow whenever the
+ * rule's paths match a changed file, so a workflow that never runs for pull
+ * requests leaves the gate waiting forever, a path only the workflow has lets
+ * the gate pass before that run finishes, and a path only the rule has makes
+ * the gate wait for a run that never starts. A workflow without a `paths`
+ * filter runs for every pull request and is written as `["**"]`.
+ *
+ * @param rule - Configured workflow rule.
+ * @param files - Workflow files whose `name:` is the rule's name.
+ * @returns One message per problem; empty when the rule matches.
+ */
+function workflowRuleDrift(rule: AutomationConfig["workflows"][number], files: readonly WorkflowFile[]): string[] {
+  const [workflow, ...duplicates] = files;
+  if (!workflow) return [];
+  if (duplicates.length > 0) return [`${rule.name}: several workflow files have this name (${files.map(({ file }) => file).join(", ")})`];
+  const label = `${rule.name} (${workflow.file})`;
+  let trigger: PullRequestPaths;
+  try {
+    trigger = pullRequestPaths(workflow.source);
+  } catch (error) {
+    return [`${label}: cannot read its pull-request trigger: ${errorMessage(error)}`];
+  }
+  if (trigger.kind === "none") {
+    return [`${label}: has no pull_request or pull_request_target trigger, so PR Gate would wait for it forever (remove the rule or trigger the workflow on pull requests)`];
+  }
+  const expected = trigger.kind === "all" ? [ALL_PATHS] : trigger.paths;
+  const workflowOnly = expected.filter((path) => !rule.paths.includes(path));
+  const configOnly = rule.paths.filter((path) => !expected.includes(path));
+  const problems: string[] = [];
+  if (trigger.kind === "all" && (workflowOnly.length > 0 || configOnly.length > 0)) {
+    problems.push(`${label}: runs for every pull request (no paths filter), so its rule paths must be exactly ["${ALL_PATHS}"]`);
+  } else {
+    if (workflowOnly.length > 0) problems.push(`${label}: paths only in the workflow: ${workflowOnly.join(", ")}`);
+    if (configOnly.length > 0) problems.push(`${label}: paths only in the config: ${configOnly.join(", ")}`);
+  }
+  return problems;
 }
 
 // Workflow names listed under `on.workflow_run.workflows`, in the block
@@ -82,15 +126,20 @@ function listTrackedFiles(workspace: string): string[] {
  */
 export async function validateRepositoryContract({ workspace, config }: { workspace: string; config: AutomationConfig }): Promise<RepositoryContractResult> {
   const root = join(workspace, ".github", "workflows");
-  const files = (await readdir(root)).filter((name) => /\.ya?ml$/.test(name));
+  // Sorted so that messages naming several files are deterministic.
+  const files = (await readdir(root)).filter((name) => /\.ya?ml$/.test(name)).sort();
   const workflows: string[] = [];
+  const workflowFiles = new Map<string, WorkflowFile[]>();
   const pins = new Set<string>();
   const mutableActionPins: MutableActionPin[] = [];
   let subscriptions: string[] = [];
   for (const file of files) {
     const source = await readFile(join(root, file), "utf8");
     const name = workflowName(source);
-    if (name) workflows.push(name);
+    if (name) {
+      workflows.push(name);
+      workflowFiles.set(name, [...(workflowFiles.get(name) ?? []), { file, source }]);
+    }
     if (name === "CI Diagnostics") subscriptions = subscribedWorkflows(source);
     // The capture group always participates, so `?? ""` never applies.
     for (const match of source.matchAll(/uses:\s*AsterCommunity\/aster-automation@([^\s#]+)/g)) pins.add(match[1] ?? "");
@@ -103,6 +152,8 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
   const missingWorkflows = configured.filter((name) => !workflows.includes(name));
   const missingSubscriptions = configured.filter((name) => !subscriptions.includes(name));
   if (missingWorkflows.length > 0) throw new Error(`configured workflows do not exist: ${missingWorkflows.join(", ")}`);
+  const drift = config.workflows.flatMap((rule) => workflowRuleDrift(rule, workflowFiles.get(rule.name) ?? []));
+  if (drift.length > 0) throw new Error(`configured workflows disagree with their pull-request triggers: ${drift.join("; ")}`);
   if (missingSubscriptions.length > 0) throw new Error(`CI Diagnostics does not subscribe to: ${missingSubscriptions.join(", ")}`);
   // Every caller must run the same immutable revision of the automation.
   if (pins.size !== 1 || !/^[0-9a-f]{40}$/.test([...pins][0] || "")) throw new Error("automation callers must share one immutable full SHA");
