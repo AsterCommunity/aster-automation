@@ -149,7 +149,8 @@ export function sanitizeRust(source: string): SanitizedSource {
     } else if (char === "/" && next === "/") {
       let end = source.indexOf("\n", index);
       if (end < 0) end = source.length;
-      const text = source.slice(index + 2, end);
+      // A CRLF file leaves `\r` before the line feed; it is not comment text.
+      const text = source.slice(index + 2, end).replace(/\r$/, "");
       // `///` and `//!` are documentation, not markers; `////` is a plain comment.
       const doc = (text.startsWith("/") && !text.startsWith("//")) || text.startsWith("!");
       comments.push({ line, text, doc });
@@ -200,8 +201,9 @@ export function sanitizeRust(source: string): SanitizedSource {
       // A character literal is `'\…'` or one code point between quotes;
       // anything else is a lifetime or a label.
       if (next === "\\") {
-        let end = index + 2;
-        while (end < source.length && source[end] !== "'" && source[end] !== "\n") end += source[end] === "\\" ? 2 : 1;
+        // Skip the escaped character itself (`'\\'`, `'\''`), then find the closing quote.
+        let end = index + 3;
+        while (end < source.length && source[end] !== "'" && source[end] !== "\n") end += 1;
         blank(index + 1, end);
         index = end + 1;
       } else {

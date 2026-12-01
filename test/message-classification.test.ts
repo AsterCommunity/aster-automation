@@ -539,3 +539,28 @@ fn map(error: DbError) -> AsterError {
   assert.equal(report.allowed.length, 3);
   assert.deepEqual(lines(report), ["src/lib.rs:9"]);
 });
+
+test("CRLF files keep their markers", () => {
+  const source = [
+    "fn a(error: &Error) -> bool {",
+    "    // aster-allow(message-classification): provider gives no code (#1)",
+    "    error.to_string().contains(\"x\")",
+    "}",
+    "fn b(error: &Error) -> bool {",
+    "    // aster-allow(message-classification)",
+    "    error.to_string().contains(\"y\")",
+    "}",
+    "",
+  ].join("\r\n");
+  const report = scan(source);
+  assert.equal(report.allowed.length, 2);
+  assert.deepEqual(report.emptyReasons.map(({ line }) => line), [6]);
+});
+
+test("escaped character literals end at their closing quote", () => {
+  const report = scan(String.raw`
+fn a(path: &str, err: &Error) -> bool { path.ends_with('\\') && err.to_string().contains("x") }
+fn b(c: char, err: &Error) -> bool { c == '\'' && err.to_string().contains("y") || c == '\u{1F600}' }
+`);
+  assert.deepEqual(lines(report).map((line) => line.split(":")[1]), ["2", "3"]);
+});
