@@ -152,6 +152,8 @@ export function decodeIssue(value: unknown, path: string) {
   optionalField(value, "milestone", `${path}.milestone`, nullable(decodeMilestoneReference));
   optionalField(value, "created_at", `${path}.created_at`, string);
   optionalField(value, "updated_at", `${path}.updated_at`, string);
+  // The author; forge adoption issues are only trusted from bot authors.
+  optionalField(value, "user", `${path}.user`, nullable(decodeCommentAuthor));
   return value;
 }
 

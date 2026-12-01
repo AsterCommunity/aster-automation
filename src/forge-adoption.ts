@@ -18,7 +18,7 @@
 
 import { spawnSync } from "node:child_process";
 
-import { compareVersions, loadClippyContract, lockedVersions, parseVersion } from "./clippy-contract.ts";
+import { compareVersions, loadClippyContract, lockedPackages, parseVersion } from "./clippy-contract.ts";
 import type { ClippyContract, ClippyContractEntry } from "./clippy-contract.ts";
 import type { AutomationConfig } from "./config.ts";
 import { arrayOf, field } from "./decode.ts";
@@ -177,6 +177,12 @@ export interface ForgeRelease {
   revision: string;
   /** The previous commit that changed the release plan, if any. */
   previousRevision: string | undefined;
+  /**
+   * Whether another release commit precedes this one in history. Adoption
+   * issues are ordered by their releases, not by issue number, because a
+   * rerun of an older release can open its issue after a newer one's.
+   */
+  precedes: (revision: string) => boolean;
   crates: PlannedCrate[];
   /** Changelog entries added since the previous release. */
   entries: ChangelogEntry[];
@@ -197,6 +203,20 @@ function git(workspace: string, args: readonly string[]): string {
 function committedFile(workspace: string, revision: string, path: string): string | undefined {
   if (git(workspace, ["ls-tree", "--name-only", revision, "--", path]).trim() === "") return undefined;
   return git(workspace, ["show", `${revision}:${path}`]);
+}
+
+// Whether `ancestor` is a strict ancestor of `revision`. A revision the
+// checkout does not know (a marker from a rewritten history) precedes
+// nothing. `merge-base --is-ancestor` answers with its exit status: 0 yes,
+// 1 no, anything else is a failure.
+function isAncestor(workspace: string, ancestor: string, revision: string): boolean {
+  if (ancestor === revision) return false;
+  if (spawnSync("git", ["cat-file", "-e", `${ancestor}^{commit}`], { cwd: workspace }).status !== 0) return false;
+  const result = spawnSync("git", ["merge-base", "--is-ancestor", ancestor, revision], { cwd: workspace });
+  if (result.error) throw new Error(`unable to run git: ${result.error.message}`);
+  if (result.status === 0) return true;
+  if (result.status === 1) return false;
+  throw new Error(`git merge-base --is-ancestor ${ancestor} ${revision} failed: ${result.stderr.toString().trim()}`);
 }
 
 /**
@@ -232,6 +252,7 @@ export function readForgeRelease({ workspace, repository, settings }: { workspac
     repository,
     revision,
     previousRevision,
+    precedes: (other) => isAncestor(workspace, other, revision),
     crates: decodeReleasePlan(parsed).plan.publish_order,
     entries: batchEntries(changelog, previous),
     changelog: settings.changelog,
@@ -250,11 +271,12 @@ export interface LockedCrate {
 /**
  * The batch crates a Cargo.lock resolves from a registry, and those of them
  * locked at a version older than the published one. A crate locked at a
- * newer version (another release line) is not outdated.
+ * newer version (another release line) is not outdated, and git or path
+ * copies are not registry releases.
  */
 export function crateUpdates(lock: string, crates: readonly PlannedCrate[]): { locked: LockedCrate[]; outdated: LockedCrate[] } {
   const locked = crates.flatMap(({ name, version }) => {
-    const versions = lockedVersions(lock, name);
+    const versions = lockedPackages(lock, name).filter((entry) => entry.registry).map((entry) => entry.version).sort(compareVersions);
     return versions.length > 0 ? [{ name, locked: versions, version }] : [];
   });
   const outdated = locked.filter((crate) => crate.locked.some((version) => compareVersions(version, crate.version) < 0));
@@ -365,7 +387,12 @@ function renderBody(content: AdoptionContent, detail: ChangelogDetail): string {
   ];
   const other = release.entries.filter((entry) => entry.impact === null);
   const omitted = `Omitted here to stay within GitHub's issue size limit; see [${release.changelog}](${changelogUrl}).`;
-  const command = `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update ${outdated.map((crate) => `-p ${crate.name}`).join(" ")}`;
+  // A crate locked in several copies needs a `name@version` spec per outdated
+  // copy, or Cargo rejects the bare name as ambiguous.
+  const specs = outdated.flatMap((crate) => crate.locked.length === 1
+    ? [`-p ${crate.name}`]
+    : crate.locked.filter((version) => compareVersions(version, crate.version) < 0).map((version) => `-p ${crate.name}@${version}`));
+  const command = `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update ${specs.join(" ")}`;
   const source = release.previousRevision === undefined
     ? `Other entries of the \`[Unreleased]\` section of [${release.changelog}](${changelogUrl}).`
     : `Other entries added to [${release.changelog}](${changelogUrl}) since the previous release ${release.repository}@${release.previousRevision}.`;
@@ -515,11 +542,13 @@ interface MarkedIssue {
 // narrows the listing to a few issues (an issue whose label was removed is
 // not found again); the marker is what identifies an adoption issue, and its
 // repository must match so a transferred issue is not taken for this
-// repository's.
+// repository's. Only bot-authored issues count, so a person's issue that
+// quotes a marker is never rewritten.
 async function adoptionIssues(client: AdoptionClient, repository: string, label: string): Promise<MarkedIssue[]> {
   const issues = await client.listIssues("all", [label]);
   return issues.flatMap((issue) => {
-    const marker = issue.pull_request === undefined ? readAdoptionMarker(issue.body) : undefined;
+    const trusted = issue.pull_request === undefined && issue.user?.type === "Bot";
+    const marker = trusted ? readAdoptionMarker(issue.body) : undefined;
     return marker && sameRepository(marker.repository, repository) ? [{ issue, revision: marker.revision }] : [];
   });
 }
@@ -560,11 +589,10 @@ async function adoptInRepository(repository: string, client: AdoptionClient, opt
   const existing = marked.find((entry) => entry.revision === release.revision)?.issue;
   const crates = outdated.map((crate) => crate.name);
   if (existing?.state === "closed") return { repository, outcome: "adoption_issue_closed", issue: existing.number, crates, linked: [] };
-  // Older releases' open issues; a new issue gets a higher number than all of
-  // them, and an existing one only links the issues opened before it, so a
-  // rerun of an older release never comments on a newer release's issue.
+  // Open issues of releases that precede this one, so a rerun of an older
+  // release never comments on a newer release's issue.
   const earlier = marked
-    .filter((entry) => entry.revision !== release.revision && entry.issue.state === "open" && (existing === undefined || entry.issue.number < existing.number))
+    .filter((entry) => entry.issue.state === "open" && release.precedes(entry.revision))
     .map((entry) => entry.issue.number)
     .sort((left, right) => left - right);
   const rendered = renderAdoptionIssue({ release, repository, branch, outdated, clippy: clippyDelta(contract, outdated), earlier, serverUrl });

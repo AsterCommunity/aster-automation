@@ -100,10 +100,16 @@ function lock(packages: Record<string, string | readonly string[]>): string {
     .join("\n");
 }
 
+// Release commits in history order.
+const HISTORY = ["d".repeat(40), PREVIOUS, REVISION];
+const BOT = { login: "astercommunity-automation[bot]", type: "Bot" };
+
 function release(overrides: Partial<ForgeRelease> = {}): ForgeRelease {
+  const revision = overrides.revision ?? REVISION;
   return {
     repository: FORGE,
-    revision: REVISION,
+    revision,
+    precedes: (other) => HISTORY.includes(other) && HISTORY.indexOf(other) < HISTORY.indexOf(revision),
     previousRevision: PREVIOUS,
     crates: [{ name: "aster_forge_db", version: "0.1.0-alpha.6" }, { name: "aster_forge_audit", version: "0.1.0-alpha.6" }],
     entries: batchEntries(CHANGELOG, PREVIOUS_CHANGELOG),
@@ -113,7 +119,7 @@ function release(overrides: Partial<ForgeRelease> = {}): ForgeRelease {
 }
 
 function adoptionIssue(number: number, repository: string, revision: string, overrides: Partial<Issue> = {}): Issue {
-  return { number, state: "open", title: `adoption ${number}`, body: `${adoptionMarker(repository, revision)}\nbody`, labels: [{ name: "Dependencies" }], ...overrides };
+  return { number, state: "open", title: `adoption ${number}`, body: `${adoptionMarker(repository, revision)}\nbody`, labels: [{ name: "Dependencies" }], user: BOT, ...overrides };
 }
 
 // One recorded write: the operation name followed by its arguments.
@@ -154,7 +160,7 @@ function fakeRepo({ lock: lockSource = null, issues = [], comments = {}, branch 
     createIssue: async (body: IssueRequest) => {
       writes.push(["createIssue", body]);
       const number = Math.max(100, ...store.map((issue) => issue.number)) + 1;
-      store.push({ number, state: "open", title: body.title ?? "", body: body.body ?? "" });
+      store.push({ number, state: "open", title: body.title ?? "", body: body.body ?? "", user: BOT });
       await labels.addIssueLabels(number, body.labels ?? []);
       return { number };
     },
@@ -165,7 +171,7 @@ function fakeRepo({ lock: lockSource = null, issues = [], comments = {}, branch 
     },
     createIssueComment: async (number: number, body: string) => {
       writes.push(["createIssueComment", number, body]);
-      notes.set(number, [...(notes.get(number) ?? []), { id: 1000 + writes.length, body, user: { login: "astercommunity-automation[bot]", type: "Bot" } }]);
+      notes.set(number, [...(notes.get(number) ?? []), { id: 1000 + writes.length, body, user: BOT }]);
     },
   } satisfies AdoptionClient;
   return { client, writes, labels, store };
@@ -288,6 +294,9 @@ test("the release is read from the release commit and the previous one", async (
     assert.equal(read.previousRevision, first);
     assert.deepEqual(read.crates, [{ name: "aster_forge_db", version: "0.1.0-alpha.6" }]);
     assert.equal(read.entries.length, 3);
+    assert.equal(read.precedes(first), true);
+    assert.equal(read.precedes(second), false);
+    assert.equal(read.precedes("e".repeat(40)), false, "an unknown commit precedes nothing");
   });
 });
 
@@ -334,6 +343,9 @@ test("relevance compares every locked registry copy with the published version",
   assert.deepEqual(crateUpdates(lock({ aster_forge_db: ["0.2.0", "0.1.0-alpha.4"] }), crates).outdated, [
     { name: "aster_forge_db", locked: ["0.1.0-alpha.4", "0.2.0"], version: "0.1.0-alpha.6" },
   ]);
+  // Git copies are not registry releases.
+  assert.deepEqual(crateUpdates('[[package]]\nname = "aster_forge_db"\nversion = "0.1.0-alpha.1"\nsource = "git+https://github.com/AsterCommunity/AsterForge#abc"\n', crates).locked, []);
+  assert.equal(crateUpdates(lock({ aster_forge_db: "0.1.0-alpha.1" }).replace("registry+", "sparse+"), crates).outdated.length, 1);
   // A workspace member of the same name has no source and is not a registry copy.
   assert.deepEqual(crateUpdates('[[package]]\nname = "aster_forge_db"\nversion = "0.1.0-alpha.1"\n', crates).locked, []);
 });
@@ -436,6 +448,8 @@ test("a newer release links from the previous open adoption issue once", async (
       // Another repository's marker, a pull request and an unmarked issue are not adoption issues of this repository.
       adoptionIssue(8, "AsterCommunity/Other", PREVIOUS),
       adoptionIssue(9, DRIVE, PREVIOUS, { pull_request: {} }),
+      // A person's issue quoting a marker is never treated as an adoption issue.
+      adoptionIssue(11, DRIVE, PREVIOUS, { user: { login: "someone", type: "User" } }),
       { number: 10, state: "open", body: null, labels: [{ name: "Dependencies" }] },
     ],
     comments: { 5: [humanQuote] },
@@ -457,6 +471,16 @@ test("a newer release links from the previous open adoption issue once", async (
   const older = await publishAdoptionIssues({ ...opts, release: release({ revision: PREVIOUS, previousRevision: undefined }) });
   assert.deepEqual(written(item(older, 0)), { repository: DRIVE, outcome: "updated_adoption_issue", issue: 5, crates: ["aster_forge_db", "aster_forge_audit"], linked: [] });
   assert.equal(drive.writes.filter((write) => write[0] === "createIssueComment").length, 1);
+});
+
+test("a late first run of an older release does not comment on a newer release's issue", async () => {
+  // The newer release's issue (#20) exists; the older release had no issue yet.
+  const drive = fakeRepo({ lock: outdated, issues: [adoptionIssue(20, DRIVE, REVISION), adoptionIssue(4, DRIVE, "d".repeat(40))] });
+  const results = await publishAdoptionIssues(options({ [DRIVE]: drive, [YGG]: fakeRepo({ lock: current }), [ACME]: fakeRepo({ lock: current }) }, {
+    release: release({ revision: PREVIOUS }),
+  }));
+  assert.deepEqual(written(item(results, 0)).linked, [4]);
+  assert.deepEqual(drive.writes.filter((write) => write[0] === "createIssueComment").map((write) => write[1]), [4]);
 });
 
 test("a dry run reads and renders but writes nothing", async () => {
@@ -518,6 +542,21 @@ test("an API failure in one subscriber fails the run after the others are proces
   await assert.rejects(publishAdoptionIssues(retry), AggregateError);
   assert.equal(item(await publishAdoptionIssues(retry), 2).outcome, "opened_adoption_issue");
   assert.equal(flaky.store.length, 1);
+});
+
+test("a crate locked in several copies is updated by version spec", () => {
+  const twoCopies = lock({ aster_forge_db: ["0.1.0-alpha.4", "0.2.0"], aster_forge_audit: "0.1.0-alpha.5" });
+  const issue = renderAdoptionIssue({
+    release: release(),
+    repository: DRIVE,
+    branch: "master",
+    outdated: crateUpdates(twoCopies, release().crates).outdated,
+    clippy: undefined,
+    earlier: [],
+    serverUrl: "https://github.com",
+  });
+  assert.match(issue.body, /cargo update -p aster_forge_db@0\.1\.0-alpha\.4 -p aster_forge_audit\n/);
+  assert.match(issue.body, /\| `aster_forge_db` \| `0\.1\.0-alpha\.4`, `0\.2\.0` \| `0\.1\.0-alpha\.6` \|/);
 });
 
 test("a body too long for GitHub links the changelog instead of quoting it", () => {
