@@ -59,7 +59,7 @@ test("the bundled contract lists the AsterForge test-only features from the rele
   const bundled = await loadTestOnlyFeatureContract();
   assert.deepEqual(bundled.entries, [
     { crate: "aster_forge_db", features: ["test-support", "database-container-tests"], since: "0.1.0-alpha.6" },
-    { crate: "aster_forge_db_migration", features: ["test-support"], since: "0.1.0-alpha.4" },
+    { crate: "aster_forge_db_migration", features: ["test-support", "database-container-tests"], since: "0.1.0-alpha.4" },
     { crate: "aster_forge_audit", features: ["database-container-tests"], since: "0.1.0-alpha.7" },
   ]);
 });

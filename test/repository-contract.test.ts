@@ -186,7 +186,7 @@ test("the committed fixture repository satisfies the contract", async () => {
       checked: [{ crate: "aster_forge_db", version: "0.1.0-alpha.6", local: false, spec: "aster_forge_db", features: ["test-support", "database-container-tests"] }],
       // The fixture depends on aster_forge_db only; the other contract crates are not locked.
       skipped: [
-        { crate: "aster_forge_db_migration", features: ["test-support"], reason: "not in Cargo.lock" },
+        { crate: "aster_forge_db_migration", features: ["test-support", "database-container-tests"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_audit", features: ["database-container-tests"], reason: "not in Cargo.lock" },
       ],
     });
