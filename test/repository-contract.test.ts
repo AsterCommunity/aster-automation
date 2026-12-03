@@ -189,6 +189,7 @@ test("the committed fixture repository satisfies the contract", async () => {
         { crate: "aster_forge_db_migration", features: ["test-support", "database-container-tests"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_audit", features: ["database-container-tests"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_mail", features: ["database-container-tests"], reason: "not in Cargo.lock" },
+        { crate: "aster_forge_tasks", features: ["database-container-tests"], reason: "not in Cargo.lock" },
       ],
     });
   } finally {
