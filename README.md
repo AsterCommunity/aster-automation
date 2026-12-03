@@ -119,8 +119,12 @@ A marker exempts the findings whose expression has it on one of its lines, the f
 Some crates have features that exist only for tests and turn on code in whatever they are compiled into: `aster_forge_db/test-support` makes `pause_point!` live and enables the `interleave` scenario API and `fail_commit`, and `database-container-tests` implies it. Products enable them in `[dev-dependencies]` only. With Cargo resolver 2 or later, dev-dependency features never reach a non-test build, but one workspace member that enables such a feature in normal `[dependencies]` makes Cargo's feature unification compile it into the release binary, without any error. [`contracts/test-only-features.json`](contracts/test-only-features.json) lists these features per crate, each entry with the first release of the crate in which they are test-only (`since`):
 
 ```json
-{ "crate": "aster_forge_db", "features": ["test-support", "database-container-tests"], "since": "0.1.0-alpha.6" }
+{ "crate": "aster_forge_db", "features": ["test-support", "database-container-tests"], "since": "0.1.0-alpha.6" },
+{ "crate": "aster_forge_db_migration", "features": ["test-support", "database-container-tests"], "since": "0.1.0-alpha.4" },
+{ "crate": "aster_forge_audit", "features": ["database-container-tests"], "since": "0.1.0-alpha.7" }
 ```
+
+`aster_forge_db_migration/test-support` adds `test_support`, the panicking schema and identifier assertions domain crates run in their tests; `database-container-tests` (in `aster_forge_db_migration` and each domain crate) enables the PostgreSQL and MySQL tests (RFC 0001, RFC 0002).
 
 Enable the guard in `validate-repository`:
 
