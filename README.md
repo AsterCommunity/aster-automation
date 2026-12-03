@@ -122,7 +122,8 @@ Some crates have features that exist only for tests and turn on code in whatever
 { "crate": "aster_forge_db", "features": ["test-support", "database-container-tests"], "since": "0.1.0-alpha.6" },
 { "crate": "aster_forge_db_migration", "features": ["test-support", "database-container-tests"], "since": "0.1.0-alpha.4" },
 { "crate": "aster_forge_audit", "features": ["database-container-tests"], "since": "0.1.0-alpha.7" },
-{ "crate": "aster_forge_mail", "features": ["database-container-tests"], "since": "0.1.0-alpha.5" }
+{ "crate": "aster_forge_mail", "features": ["database-container-tests"], "since": "0.1.0-alpha.5" },
+{ "crate": "aster_forge_tasks", "features": ["database-container-tests"], "since": "0.1.0-alpha.5" }
 ```
 
 `aster_forge_db_migration/test-support` adds `test_support`, the panicking schema and identifier assertions domain crates run in their tests; `database-container-tests` (in `aster_forge_db_migration` and each domain crate) enables the PostgreSQL and MySQL tests (RFC 0001, RFC 0002).
