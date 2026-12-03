@@ -64,6 +64,7 @@ test("the bundled contract lists the AsterForge test-only features from the rele
     { crate: "aster_forge_mail", features: ["database-container-tests"], since: "0.1.0-alpha.5" },
     { crate: "aster_forge_tasks", features: ["database-container-tests"], since: "0.1.0-alpha.5" },
     { crate: "aster_forge_config", features: ["database-container-tests"], since: "0.1.0-alpha.5" },
+    { crate: "aster_forge_runtime", features: ["database-container-tests"], since: "0.1.0-alpha.5" },
   ]);
 });
 
