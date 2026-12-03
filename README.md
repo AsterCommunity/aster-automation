@@ -182,6 +182,19 @@ env INPUT_MODE=forge-adoption-issues INPUT_DRY-RUN=true INPUT_TOKEN="$(gh auth t
 
 See [migration](docs/migration.md) and [GitHub App identity](docs/github-app.md) for the complete workflow shape.
 
+## Review guidelines
+
+`contracts/review/` holds the review rules shared by every AsterCommunity repository, one file per kind of file:
+
+| File | Scope (`applyTo`) |
+|---|---|
+| `contracts/review/rust.md` | `**/*.rs` |
+| `contracts/review/tests.md` | `**/tests/**`, `**/tests.rs` |
+| `contracts/review/cargo.md` | `**/Cargo.toml` |
+| `contracts/review/workflows.md` | `.github/workflows/**` |
+
+CodeRabbit reads them at review time from this repository's default branch through the organization-level code-guideline setting (`aster-automation:contracts/review/<file>`, one entry per file with the `applyTo` above). These entries extend CodeRabbit's default guideline patterns, so each repository's own `AGENTS.md` still applies and holds its repository-specific rules. Don't add a central `coderabbit` repository: repositories that use it stop reading their own guideline files.
+
 ## Development
 
 The action is written in TypeScript and has no build step: the runner's `node24` executes `src/action.ts` directly by stripping types, so the commit a repository pins is exactly the code that runs. Nothing generated is committed, there is no bundle or `dist/`, and `package.json` has no runtime `dependencies`.
