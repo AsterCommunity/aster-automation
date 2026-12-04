@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Clippy contract entries that keep entities from creating tables (AsterCommunity/AsterForge#177): `sea_orm::Schema::{create_table_from_entity, create_table_with_index_from_entity, create_index_from_entity, create_enum_from_entity, create_enum_from_active_enum}` and `sea_orm::SchemaBuilder::{register, apply}`. A table's DDL, its indexes and its types come only from its migration entries (a Forge domain's migration set or the product's migrator), applied through `aster_forge_db_migration::run_product_migrations`, in tests too; on MySQL an entity's timestamp is a whole-second `timestamp`, while the migrations create `datetime(6)`. Only a schema-equals-entity check, such as `aster_forge_db_migration::test_support::assert_schema_equals_entities`, builds entity DDL, under `#[expect(clippy::disallowed_methods, reason = "...")]`. The entries are gated on `aster_forge_db_migration` `0.1.0-beta.1`, with the `MigratorTrait` entries, so they apply to AsterForge itself (a workspace member carries every entry) and to a product only once it locks that release. `SchemaBuilder::sync` and `get_schema_registry` are not listed: they exist only with SeaORM's `schema-sync` and `entity-registry` features, which no AsterCommunity repository enables, and clippy warns about every listed path it cannot resolve. Without them every builder needs `register`, so `register` and `apply` cover each entity DDL path; a repository that enables `schema-sync` would leave `get_schema_registry(..).sync(..)` unchecked, so enabling it needs these two entries added first.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added
