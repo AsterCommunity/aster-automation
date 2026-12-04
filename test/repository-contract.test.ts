@@ -217,6 +217,7 @@ test("the committed fixture repository satisfies the contract", async () => {
         { crate: "aster_forge_tasks", features: ["database-container-tests"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_config", features: ["database-container-tests"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_runtime", features: ["database-container-tests"], reason: "not in Cargo.lock" },
+        { crate: "aster_forge_auth", features: ["test-support", "database-container-tests"], reason: "not in Cargo.lock" },
       ],
     });
     assert.deepEqual(result.workspaceLintFloor, { outcome: "validated_workspace_lints", manifestPath: "Cargo.toml", checked: 9 });
