@@ -76,7 +76,7 @@
     "diagnosticHints": { "type": "array" },
     "clippyContract": {
       "type": "object",
-      "description": "Opt-in check that clippy.toml carries the managed disallowed-methods block for the locked aster_forge_db version",
+      "description": "Opt-in check that clippy.toml carries the managed disallowed-methods block for the locked versions of its gate crates",
       "required": ["path"],
       "additionalProperties": false,
       "properties": {
