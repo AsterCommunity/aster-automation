@@ -24,7 +24,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 
 ## Trust boundary
 
-- `pull_request_target` and `workflow_run` callers execute a commit-pinned copy of this action and checkout only the target repository's trusted default branch.
+- `pull_request_target` and `workflow_run` callers execute a pinned copy of this action (a release tag that only repository admins can move, or a full commit SHA; see [Versioning](#versioning)) and checkout only the target repository's trusted default branch.
 - Pull request titles, bodies, paths, job names, logs, and links are data, never shell source.
 - The repository configuration is JSON, bounded to 256 KiB, validated before API writes, and constrained to `GITHUB_WORKSPACE`.
 - A GitHub App installation token is the intended production identity. A workflow `GITHUB_TOKEN` remains suitable during migration.
@@ -33,10 +33,10 @@ The action owns reusable mechanics; each target repository owns its product-spec
 
 ## Usage
 
-Copy and adapt [`examples/asterdrive.json`](examples/asterdrive.json) to `.github/aster-automation.json`, then pin the action to an immutable commit:
+Copy and adapt [`examples/asterdrive.json`](examples/asterdrive.json) to `.github/aster-automation.json`, then pin the action to a release (see [Versioning](#versioning)):
 
 ```yaml
-- uses: AsterCommunity/aster-automation@FULL_COMMIT_SHA
+- uses: AsterCommunity/aster-automation@vX.Y
   with:
     mode: pr-automation
     token: ${{ steps.app-token.outputs.token }}
@@ -237,7 +237,7 @@ CodeRabbit reads them at review time from this repository's default branch throu
 
 ## Development
 
-The action is written in TypeScript and has no build step: the runner's `node24` executes `src/action.ts` directly by stripping types, so the commit a repository pins is exactly the code that runs. Nothing generated is committed, there is no bundle or `dist/`, and `package.json` has no runtime `dependencies`.
+The action is written in TypeScript and has no build step: the runner's `node24` executes `src/action.ts` directly by stripping types, so the commit a repository's pin resolves to is exactly the code that runs. Nothing generated is committed, there is no bundle or `dist/`, and `package.json` has no runtime `dependencies`.
 
 - `src/` holds the action, `scripts/` the maintainer CLI and `test/` the `node --test` suite, all as `.ts`.
 - Only erasable TypeScript is allowed (no `enum`, `namespace`, parameter properties or decorators), and relative imports use the `.ts` extension. `tsconfig.json` enforces both with `erasableSyntaxOnly` and `allowImportingTsExtensions`.
@@ -257,7 +257,17 @@ The `Self-test` workflow runs the action from the checkout (`uses: ./`) on a Git
 
 ## Versioning
 
-Workflow callers must pin a full commit SHA. Release tags provide discovery and changelog identity, not a mutable execution trust boundary.
+Every caller of the action in a repository uses the same pin, in one of three forms:
+
+| Pin | Runs | Use |
+|---|---|---|
+| `vX.Y`, such as `v0.1` | the latest `vX.Y.Z` release | the default: a repository picks up patch releases without editing its workflows |
+| `vX.Y.Z`, such as `v0.1.0` | exactly that release | a repository that reviews every release before it runs |
+| a full 40-character commit SHA | exactly that commit | an unreleased fix, or a repository that wants no tag in its trust boundary |
+
+`validate-repository` rejects branches (`@main`), short SHAs, other tag shapes (`v0`, `v0.1-rc`) and callers with different pins.
+
+Release tags are part of the trust boundary: a tag ruleset restricts creating, updating and deleting `v*` tags to repository admins, `vX.Y.Z` never moves, and `vX.Y` only moves forward to the latest patch release of its minor line. A patch release keeps every mode, input and configuration field; a change callers must act on gets a new minor version, which each repository adopts by changing its pin. Releases are cut as described in [`docs/releasing.md`](docs/releasing.md).
 
 ## License
 
