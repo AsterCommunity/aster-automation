@@ -4,7 +4,8 @@
  *
  * It requires every configured workflow to exist, to run for pull requests on
  * exactly its configured paths, and to be subscribed by the `CI Diagnostics`
- * workflow, every automation caller to use one immutable full-SHA pin, every
+ * workflow, every automation caller to use one shared pin (a full commit SHA
+ * or a release tag, see {@link automationPinIssue}), every
  * configured path pattern to match a tracked file, and (when configured) the
  * clippy contract block to be in sync, the configured Rust files to pass the
  * message-classification guard and the shipping workspace members to enable
@@ -27,7 +28,11 @@ import type { TestOnlyFeatureValidation } from "./test-only-features.ts";
 import { ALL_PATHS, pullRequestPaths, workflowName } from "./workflow-triggers.ts";
 import type { PullRequestPaths } from "./workflow-triggers.ts";
 
-/** A `uses:` reference pinned to something other than a full commit SHA. */
+/**
+ * A `uses:` reference of another action pinned to something other than a full
+ * commit SHA. The automation's own pin is checked by
+ * {@link automationPinIssue} instead.
+ */
 export interface MutableActionPin {
   /** Workflow file name. */
   file: string;
@@ -40,7 +45,7 @@ export interface RepositoryContractResult {
   outcome: "validated_repository_contract";
   /** Number of workflow files with a `name`. */
   workflowCount: number;
-  /** The shared full-SHA pin of every automation caller. */
+  /** The shared pin of every automation caller: a full SHA or a release tag. */
   automationPin: string | undefined;
   /** Other actions not pinned by full SHA; reported, not rejected. */
   mutableActionPins: MutableActionPin[];
@@ -49,6 +54,30 @@ export interface RepositoryContractResult {
   clippyContract: ClippyValidation | null;
   messageClassification: MessageClassificationValidation | null;
   testOnlyFeatures: TestOnlyFeatureValidation | null;
+}
+
+// A full commit SHA, a moving minor release tag (`v0.1`) or an exact release
+// tag (`v0.1.0`). Release tags are only moved or deleted by repository admins
+// (tag ruleset) and a minor tag only moves forward within its minor line; see
+// docs/releasing.md. Branches and short SHAs are rejected: they follow
+// whatever is pushed, or become ambiguous as the repository grows.
+const AUTOMATION_PIN_FORMS = [/^[0-9a-f]{40}$/, /^v\d+\.\d+$/, /^v\d+\.\d+\.\d+$/];
+const AUTOMATION_PIN_HINT = "a full 40-character commit SHA, a release tag vMAJOR.MINOR (such as v0.1) or vMAJOR.MINOR.PATCH (such as v0.1.0)";
+
+/**
+ * Describes why the automation pins of a repository's workflows are not one
+ * accepted pin. Every caller must run the same revision, so a repository
+ * shares one pin, whichever form it has.
+ *
+ * @param pins - Distinct refs after `AsterCommunity/aster-automation@`.
+ * @returns The violation message, or `undefined` when the pins are valid.
+ */
+export function automationPinIssue(pins: ReadonlySet<string>): string | undefined {
+  const [pin, ...others] = [...pins];
+  if (pin === undefined) return `no workflow calls AsterCommunity/aster-automation; pin it to ${AUTOMATION_PIN_HINT}`;
+  if (others.length > 0) return `automation callers must share one pin, found ${[...pins].sort().join(", ")}; use the same pin in every caller: ${AUTOMATION_PIN_HINT}`;
+  if (!AUTOMATION_PIN_FORMS.some((form) => form.test(pin))) return `automation pin "${pin}" is not an accepted pin; use ${AUTOMATION_PIN_HINT}`;
+  return undefined;
 }
 
 // One workflow file with a top-level `name:`.
@@ -149,11 +178,12 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
       workflowFiles.set(name, [...(workflowFiles.get(name) ?? []), { file, source }]);
     }
     if (name === "CI Diagnostics") subscriptions = subscribedWorkflows(source);
-    // The capture group always participates, so `?? ""` never applies.
-    for (const match of source.matchAll(/uses:\s*AsterCommunity\/aster-automation@([^\s#]+)/g)) pins.add(match[1] ?? "");
-    for (const match of source.matchAll(/uses:\s*[^\s@]+@([^\s#]+)/g)) {
-      const pin = match[1] ?? "";
-      if (!/^[0-9a-f]{40}$/.test(pin)) mutableActionPins.push({ file, pin });
+    // Both capture groups always participate, so `?? ""` never applies.
+    for (const match of source.matchAll(/uses:\s*([^\s@]+)@([^\s#]+)/g)) {
+      const action = match[1] ?? "";
+      const pin = match[2] ?? "";
+      if (action === "AsterCommunity/aster-automation") pins.add(pin);
+      else if (!/^[0-9a-f]{40}$/.test(pin)) mutableActionPins.push({ file, pin });
     }
   }
   const configured = config.workflows.map((workflow) => workflow.name);
@@ -163,8 +193,8 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
   const drift = config.workflows.flatMap((rule) => workflowRuleDrift(rule, workflowFiles.get(rule.name) ?? []));
   if (drift.length > 0) throw new Error(`configured workflows disagree with their pull-request triggers: ${drift.join("; ")}`);
   if (missingSubscriptions.length > 0) throw new Error(`CI Diagnostics does not subscribe to: ${missingSubscriptions.join(", ")}`);
-  // Every caller must run the same immutable revision of the automation.
-  if (pins.size !== 1 || !/^[0-9a-f]{40}$/.test([...pins][0] || "")) throw new Error("automation callers must share one immutable full SHA");
+  const pinIssue = automationPinIssue(pins);
+  if (pinIssue) throw new Error(pinIssue);
   const trackedFiles = listTrackedFiles(workspace);
   const dead = deadPathPatterns(config, trackedFiles);
   if (dead.length > 0) {
