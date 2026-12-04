@@ -44,19 +44,23 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html); befo
    ```
 
 3. Create or move `vX.Y` (next section).
-4. Publish the GitHub release with the changelog section as notes:
+4. Publish the GitHub release with the changelog section as notes. The chain stops before `gh release create` when the release commit has no section for X.Y.Z or the section is empty:
 
    ```bash
-   git show "$sha:CHANGELOG.md" | awk '/^## \[X\.Y\.Z\]/ { found = 1; next } found && /^## \[/ { exit } found' > /tmp/notes.md
-   test -s /tmp/notes.md   # the release commit has a section for X.Y.Z
+   sha=$(git rev-parse 'vX.Y.Z^{commit}') &&
+   git show "$sha:CHANGELOG.md" | awk '/^## \[X\.Y\.Z\]/ { found = 1; next } found && /^## \[/ { exit } found' > /tmp/notes.md &&
+   grep -q '[^[:space:]]' /tmp/notes.md &&
    gh release create vX.Y.Z --repo AsterCommunity/aster-automation --verify-tag --title vX.Y.Z --notes-file /tmp/notes.md
    ```
+
+Every step after 2 reads the release commit from the `vX.Y.Z` tag, so the steps do not depend on one shell session.
 
 ## Create or move `vX.Y`
 
 For the first release of a minor line, create the tag like any other:
 
 ```bash
+sha=$(git rev-parse 'vX.Y.Z^{commit}')
 git tag -a vX.Y -m "vX.Y -> vX.Y.Z" "$sha"
 git push origin refs/tags/vX.Y
 ```
@@ -65,14 +69,18 @@ For a patch release, move it only if the move is forward, and only if nobody mov
 
 ```bash
 git fetch origin --tags --force
+sha=$(git rev-parse 'vX.Y.Z^{commit}')
 old=$(git rev-parse refs/tags/vX.Y)
 if git merge-base --is-ancestor "$(git rev-parse 'vX.Y^{commit}')" "$sha"; then
   git tag -f -a vX.Y -m "vX.Y -> vX.Y.Z" "$sha"
   git push --force-with-lease=refs/tags/vX.Y:"$old" origin refs/tags/vX.Y
 else
   echo "vX.Y would not move forward; stop" >&2
+  false
 fi
 ```
+
+The block fails when `vX.Y` would not move forward; stop the release there, before step 4.
 
 A rejected push (`stale info`) means the tag moved after the fetch: start this section again. This is the only sanctioned force push in this repository: it rewrites nothing but the `vX.Y` tag. Never force-push a branch or a `vX.Y.Z` tag. Confirm the result with `git ls-remote --tags origin 'vX.Y*'`: `vX.Y^{}` and `vX.Y.Z^{}` must name the same commit.
 
