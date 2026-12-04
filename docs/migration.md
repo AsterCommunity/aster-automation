@@ -15,6 +15,8 @@ This repository owns the GitHub API client, state machines, rendering, validatio
 
 The action is TypeScript run without a build step. `action.yml` declares `runs.using: node24` with `main: src/action.ts`, and the runner executes the source directly by stripping types. There is no bundle, no `dist/` and no runtime dependency, so the full commit SHA a workflow pins is exactly the code that runs. Review a pin update by reading the source diff; there is no generated artifact to compare.
 
+The one third-party module, the TOML parser, is vendored in `src/vendor/smol-toml/`: the package's published ESM build copied unmodified, with its license and a README naming the version, the source commit and how to update it. The action imports it by relative path like any other source file.
+
 The maintainer CLI (`scripts/clippy-contract.ts`) is run the same way with Node.js 24 or newer and needs no `npm install`.
 
 ## Pull request workflow

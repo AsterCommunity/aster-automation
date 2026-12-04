@@ -184,11 +184,11 @@ Enable the check in `validate-repository`:
 
 ```text
 Cargo.toml [workspace.lints] is below the AsterCommunity lint floor (...); a repository may be stricter than contracts/workspace-lints.json, never looser:
-[workspace.lints.rust] unsafe_code is "warn" (line 57); raise it to "deny" or stricter
+[workspace.lints.rust] unsafe_code is "warn"; raise it to "deny" or stricter
 [workspace.lints.clippy] cast_sign_loss is missing; add cast_sign_loss = "deny" or stricter
 ```
 
-There is no sync step: the lint tables stay hand-written, and only the floor is enforced. The manifest is read without a TOML dependency, so each lint must be written on one line of its tool's table, as `name = "level"` or `name = { level = "level", priority = N }`. Other spellings TOML allows (`lints.rust.unsafe_code = …` in `[workspace]`, an inline tool table in `[workspace.lints]`, `unsafe_code.level = …`, a `[workspace.lints.rust.unsafe_code]` table, a multi-line value), unknown levels and a table or key defined twice fail validation instead of being read as missing. A group set to a lower level at a higher priority than a floor lint it contains (`pedantic = { level = "allow", priority = 1 }`) would still weaken that lint; the check does not resolve group membership, so review such entries.
+There is no sync step: the lint tables stay hand-written, and only the floor is enforced. The manifest is parsed as TOML (see [Pinned code is executed code](docs/migration.md#pinned-code-is-executed-code)), so any spelling TOML allows is read the same way: `name = "level"` or `name = { level = "level", priority = N }` in the tool's table, `lints.rust.unsafe_code = …` in `[workspace]`, an inline tool table in `[workspace.lints]`, `unsafe_code.level = …` or a `[workspace.lints.rust.unsafe_code]` table. Only the level is read; Cargo validates `priority` and the other keys. A lint without a level, an unknown level and a manifest that is not valid TOML (a table or key defined twice included) fail validation instead of being read as missing. A group set to a lower level at a higher priority than a floor lint it contains (`pedantic = { level = "allow", priority = 1 }`) would still weaken that lint; the check does not resolve group membership, so review such entries.
 
 ### Forge adoption issues
 

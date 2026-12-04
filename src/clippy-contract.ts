@@ -14,6 +14,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { isTomlTable, parseToml } from "./cargo-manifest.ts";
 import { field, isUnknownArray } from "./decode.ts";
 
 /**
@@ -25,9 +26,9 @@ import { field, isUnknownArray } from "./decode.ts";
 export const BEGIN_MARKER = "# BEGIN aster-automation managed block (sync with scripts/clippy-contract.mjs; do not edit)";
 /** Last line of the managed block. */
 export const END_MARKER = "# END aster-automation managed block";
-// TOML spells the key bare or quoted; all three name the same key.
+// The line that opens the array, which the writer edits after; TOML spells
+// the key bare or quoted, and all three name the same key.
 const KEY = String.raw`(?:disallowed-methods|"disallowed-methods"|'disallowed-methods')`;
-const KEY_LINE = new RegExp(String.raw`^${KEY}\s*=`);
 const ARRAY_START = new RegExp(String.raw`^${KEY}\s*=\s*\[\s*(#.*)?$`);
 const ARRAY_END = /^\]\s*(#.*)?$/;
 const INDENT = "  ";
@@ -171,20 +172,31 @@ export interface LockedPackage {
 }
 
 /**
- * The copies of `crate` resolved in Cargo.lock. A package without `source` is
- * a member of the repository's own workspace (AsterForge itself): its
+ * The packages a Cargo.lock resolves, by name; a name has one copy per
+ * version and source. A package without `source` is a member of the
+ * repository's own workspace (AsterForge itself) or a path dependency: its
  * replacements are in the tree, while its locked version may lag until the
  * release sync, so it is reported as `local` instead of by version.
+ *
+ * @param text - Cargo.lock text.
+ * @param label - How errors name the file; defaults to `Cargo.lock`.
+ * @throws Error from {@link parseToml} when the file is not valid TOML, or
+ *   naming the entry when a `[[package]]` lacks a string name or version.
  */
-export function lockedPackages(lockSource: string, crate: string): LockedPackage[] {
-  const packages: LockedPackage[] = [];
-  for (const block of lockSource.split(/^\[\[package\]\]\s*$/m).slice(1)) {
-    const name = /^name\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
-    const version = /^version\s*=\s*"([^"]+)"\s*$/m.exec(block)?.[1];
-    const source = /^source\s*=\s*"([^"]*)"\s*$/m.exec(block)?.[1];
-    if (name === crate && version) {
-      packages.push({ version, local: !/^source\s*=/m.test(block), registry: /^(?:registry|sparse)\+/.test(source ?? ""), source });
+export function readLockfile(text: string, label = "Cargo.lock"): Map<string, LockedPackage[]> {
+  const entries = parseToml(text, label)["package"] ?? [];
+  if (!Array.isArray(entries)) throw new Error(`${label} package is not an array of [[package]] tables`);
+  const packages = new Map<string, LockedPackage[]>();
+  for (const [index, entry] of entries.entries()) {
+    const name = isTomlTable(entry) ? entry["name"] : undefined;
+    const version = isTomlTable(entry) ? entry["version"] : undefined;
+    const source = isTomlTable(entry) ? entry["source"] : undefined;
+    if (typeof name !== "string" || typeof version !== "string" || (source !== undefined && typeof source !== "string")) {
+      throw new Error(`${label} [[package]] ${index + 1} needs a string name and version, and a string source if any`);
     }
+    const copies = packages.get(name) ?? [];
+    copies.push({ version, local: source === undefined, registry: /^(?:registry|sparse)\+/.test(source ?? ""), source });
+    packages.set(name, copies);
   }
   return packages;
 }
@@ -203,12 +215,13 @@ export function packageSpec(name: string, copy: LockedPackage, all: readonly Loc
 }
 
 /**
- * Registry versions of `crate` in ascending order. Several can coexist; the
+ * The versions of the copies that are not local, in ascending order.
+ * Several can coexist; the
  * contract follows the oldest, because only entry points replaceable in every
  * linked copy can be disallowed.
  */
-export function lockedVersions(lockSource: string, crate: string): string[] {
-  return lockedPackages(lockSource, crate)
+export function lockedVersions(copies: readonly LockedPackage[]): string[] {
+  return copies
     .filter((entry) => !entry.local)
     .map((entry) => entry.version)
     .sort(compareVersions);
@@ -251,20 +264,26 @@ export interface ManagedBlockLocation {
 
 /**
  * Locates the `disallowed-methods` array and the managed block inside it.
+ * The parser decides whether the key exists; the lines only say where the
+ * writer edits.
  *
  * @param lines - clippy.toml lines without line terminators.
+ * @param declared - Whether the parsed file sets the top-level key.
  * @returns Line indexes; `begin` and `end` are -1 when the block is absent,
  *   and all four are -1 when the array is absent.
- * @throws Error when the key is defined twice, the array is not a multi-line
- *   array, or the markers are duplicated, unterminated or outside the array.
+ * @throws Error when the array does not open and close on lines of its own,
+ *   an opening line is not the top-level key, or the markers are duplicated,
+ *   unterminated or outside the array.
  */
-export function locateManagedBlock(lines: readonly string[]): ManagedBlockLocation {
-  const keyLines = lines.flatMap((line, index) => (KEY_LINE.test(line.trim()) ? [index] : []));
-  if (keyLines.length > 1) throw new Error("clippy.toml defines disallowed-methods more than once");
-  const arrayStart = lines.findIndex((line) => ARRAY_START.test(line.trim()));
-  if (keyLines.length === 1 && arrayStart < 0) {
+export function locateManagedBlock(lines: readonly string[], declared: boolean): ManagedBlockLocation {
+  const starts = lines.flatMap((line, index) => (ARRAY_START.test(line.trim()) ? [index] : []));
+  if (declared && starts.length === 0) {
     throw new Error("clippy.toml disallowed-methods must be a multi-line array opening with `[` on its own line");
   }
+  if (starts.length > (declared ? 1 : 0)) {
+    throw new Error("clippy.toml has a `disallowed-methods = [` line that TOML does not read as the top-level key (it is inside a string or a table)");
+  }
+  const arrayStart = starts[0] ?? -1;
   const markerIndexes = (marker: string): number[] => lines.flatMap((line, index) => (line.trim() === marker ? [index] : []));
   const begins = markerIndexes(BEGIN_MARKER);
   const ends = markerIndexes(END_MARKER);
@@ -302,14 +321,18 @@ async function readOptional(path: string): Promise<string | undefined> {
  * @param current - clippy.toml text, or undefined when the file does not exist.
  * @param entries - The entries the block must hold.
  * @returns The new text, or undefined when no file is needed (no file and no entries).
- * @throws Error from {@link locateManagedBlock} for a file it cannot edit safely.
+ * @throws Error when `current` is not valid TOML or its `disallowed-methods`
+ *   is not an array, from {@link locateManagedBlock} for a file it cannot
+ *   edit safely, or when an entry would not be in the array after the edit.
  */
 export function renderClippyContent(current: string | undefined, entries: readonly Pick<ClippyContractEntry, "path" | "reason">[]): string | undefined {
   const managed = renderManagedLines(entries);
   const newline = current?.includes("\r\n") ? "\r\n" : "\n";
   const lines = current === undefined ? [] : current.split(/\r?\n/);
   if (lines.at(-1) === "") lines.pop();
-  const { arrayStart, begin, end } = locateManagedBlock(lines);
+  const declared = current === undefined ? undefined : parseToml(current, "clippy.toml")["disallowed-methods"];
+  if (declared !== undefined && !Array.isArray(declared)) throw new Error("clippy.toml disallowed-methods must be an array");
+  const { arrayStart, begin, end } = locateManagedBlock(lines, declared !== undefined);
   let next: string[];
   if (begin >= 0) {
     next = [...lines.slice(0, begin), ...managed, ...lines.slice(end + 1)];
@@ -321,7 +344,14 @@ export function renderClippyContent(current: string | undefined, entries: readon
     next = [...lines, ...(lines.length > 0 ? [""] : []), "disallowed-methods = [", ...managed, "]"];
   }
   if (next.length === 0) return current === undefined ? undefined : "";
-  return `${next.join(newline)}${newline}`;
+  const content = `${next.join(newline)}${newline}`;
+  // The block is edited as text, so read the result back: every entry must
+  // be in the top-level array, not in a string or a table the lines missed.
+  const written = parseToml(content, "the synchronized clippy.toml")["disallowed-methods"];
+  const paths = new Set(Array.isArray(written) ? written.flatMap((entry) => (isTomlTable(entry) ? [entry["path"]] : [])) : []);
+  const lost = entries.filter((entry) => !paths.has(entry.path)).map((entry) => entry.path);
+  if (lost.length > 0) throw new Error(`clippy.toml cannot be synchronized safely: ${lost.join(", ")} would not be in its disallowed-methods array`);
+  return content;
 }
 
 /** Options for {@link planClippyContract}. */
@@ -361,8 +391,8 @@ export interface ClippyPlan {
 export async function planClippyContract({ workspace, path = "clippy.toml", contract }: ClippyPlanOptions): Promise<ClippyPlan> {
   contract ??= await loadClippyContract();
   const lock = await readOptional(join(workspace, "Cargo.lock"));
-  const packages = lock === undefined ? [] : lockedPackages(lock, contract.crate);
-  const versions = lockedVersions(lock ?? "", contract.crate);
+  const packages = lock === undefined ? [] : readLockfile(lock).get(contract.crate) ?? [];
+  const versions = lockedVersions(packages);
   const version = packages.some((entry) => entry.local) ? "local" : versions[0];
   const entries = requiredEntries(contract, version);
   const current = await readOptional(join(workspace, path));

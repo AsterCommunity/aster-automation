@@ -180,7 +180,7 @@ test("repository contract enforces the opt-in workspace lint floor on the config
     await assert.rejects(validateRepositoryContract({ workspace, config: floored }), (error: unknown) => {
       const message = errorMessage(error);
       assert.match(message, /^rust\/Cargo\.toml \[workspace\.lints\] is below the AsterCommunity lint floor \(https:\/\/github\.com\/AsterCommunity\/aster-automation\/blob\/main\/README\.md#workspace-lint-floor\)/);
-      assert.match(message, /\n\[workspace\.lints\.rust\] unsafe_code is "warn" \(line 2\); raise it to "deny" or stricter\n/);
+      assert.match(message, /\n\[workspace\.lints\.rust\] unsafe_code is "warn"; raise it to "deny" or stricter\n/);
       assert.match(message, /\n\[workspace\.lints\.clippy\] cast_sign_loss is missing; add cast_sign_loss = "deny" or stricter/);
       return true;
     });

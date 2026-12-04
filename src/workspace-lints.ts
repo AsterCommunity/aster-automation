@@ -14,7 +14,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { manifestString, readManifestTables } from "./cargo-manifest.ts";
+import { isTomlTable, parseToml, type TomlValue } from "./cargo-manifest.ts";
 import { field } from "./decode.ts";
 
 /** README section describing the rule; included in every report. */
@@ -100,86 +100,51 @@ export async function loadWorkspaceLintContract(): Promise<WorkspaceLintContract
 // ---------------------------------------------------------------------------
 // Manifest
 
-/** A lint set in a `[workspace.lints.<tool>]` table. */
-export interface WorkspaceLint {
-  level: LintLevel;
-  /** 1-based line in the manifest. */
-  line: number;
-}
-
-const BARE_NAME = /^[A-Za-z0-9_-]+$/;
-
-// The level of `"deny"` or `{ level = "deny", priority = -1 }`.
-type LintSetting = { level: LintLevel } | { problem: string };
-
-function lintSetting(value: string): LintSetting {
-  const plain = manifestString(value);
-  if (plain !== undefined) return isLintLevel(plain) ? { level: plain } : { problem: `unknown level "${plain}"` };
-  const inline = /^\{(.*)\}$/.exec(value);
-  if (!inline) return { problem: "expected a level string or an inline table on one line" };
-  let level: LintLevel | undefined;
-  for (const part of (inline[1] ?? "").split(",")) {
-    if (part.trim() === "") continue;
-    const pair = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.*?)\s*$/.exec(part);
-    const key = pair?.[1];
-    const text = pair?.[2] ?? "";
-    if (key === "level") {
-      const name = manifestString(text);
-      if (name === undefined || !isLintLevel(name)) return { problem: `unknown level ${text}` };
-      level = name;
-    } else if (key === "priority") {
-      if (!/^[+-]?\d+$/.test(text)) return { problem: `priority ${text} is not an integer` };
-    } else {
-      return { problem: `unexpected ${pair ? `key ${key}` : `text ${part.trim()}`}` };
-    }
-  }
-  return level === undefined ? { problem: "missing level" } : { level };
+// The level of `"deny"` or `{ level = "deny", priority = -1 }`, or what
+// is wrong with the value. Only the level is read; Cargo validates
+// `priority` and the other keys of a lint table.
+function lintLevel(value: TomlValue): LintLevel | { problem: string } {
+  const level = isTomlTable(value) ? value["level"] : value;
+  if (level === undefined) return { problem: "missing level" };
+  if (typeof level !== "string") return { problem: "expected a level string or a table with a level string" };
+  return isLintLevel(level) ? level : { problem: `unknown level "${level}"` };
 }
 
 /**
  * The lints a root manifest sets in its `[workspace.lints.<tool>]` tables.
- *
- * Each lint must be written on one line of its tool's table, as
- * `name = "level"` or `name = { level = "level", priority = N }`. Other
- * spellings TOML allows (dotted keys such as `lints.rust.unsafe_code` in
- * `[workspace]` or `unsafe_code.level` in the tool table, inline tool tables,
- * `[workspace.lints.<tool>.<lint>]` tables, multi-line values) are rejected
- * rather than read as missing.
+ * The manifest goes through the TOML parser, so every spelling TOML allows
+ * is the same data: `name = "level"`, `name = { level = "level", priority = N }`,
+ * dotted keys, inline tables and `[workspace.lints.<tool>.<lint>]` tables.
  *
  * @param manifest - Root Cargo.toml text.
  * @param label - How errors name the manifest; defaults to `Cargo.toml`.
- * @returns Lints by tool, then by lint name.
- * @throws Error listing every line that cannot be read, or from
- *   {@link readManifestTables} for a table or key defined twice.
+ * @returns Lint levels by tool, then by lint name.
+ * @throws Error from {@link parseToml} when the manifest is not valid TOML,
+ *   or listing every lint whose level cannot be read.
  */
-export function workspaceLints(manifest: string, label = "Cargo.toml"): Map<string, Map<string, WorkspaceLint>> {
-  const tools = new Map<string, Map<string, WorkspaceLint>>();
+export function workspaceLints(manifest: string, label = "Cargo.toml"): Map<string, Map<string, LintLevel>> {
+  const workspace = parseToml(manifest, label)["workspace"];
+  const lintTables = isTomlTable(workspace) ? workspace["lints"] : undefined;
+  const tools = new Map<string, Map<string, LintLevel>>();
   const problems: string[] = [];
-  for (const [name, table] of readManifestTables(manifest, label)) {
-    const lintTable = name === "workspace.lints" || name.startsWith("workspace.lints.");
-    const tool = /^workspace\.lints\.([A-Za-z0-9_-]+)$/.exec(name)?.[1];
-    if (lintTable && tool === undefined && name !== "workspace.lints") {
-      problems.push(`line ${table.line}: [${name}] is not a [workspace.lints.<tool>] table`);
+  if (lintTables !== undefined && !isTomlTable(lintTables)) problems.push("workspace.lints is not a table of tools");
+  for (const [tool, lints] of Object.entries(isTomlTable(lintTables) ? lintTables : {})) {
+    if (!isTomlTable(lints)) {
+      problems.push(`[workspace.lints.${tool}] is not a table of lints`);
       continue;
     }
-    if (lintTable) for (const line of table.unreadable) problems.push(`line ${line}: cannot read this line of [${name}]`);
-    const lints = new Map<string, WorkspaceLint>();
-    for (const [key, entry] of table.entries) {
-      const path = name === "" ? key : `${name}.${key}`;
-      if (tool !== undefined && BARE_NAME.test(key)) {
-        const setting = lintSetting(entry.value);
-        if ("level" in setting) lints.set(key, { level: setting.level, line: entry.line });
-        else problems.push(`line ${entry.line}: ${tool} lint ${key}: ${setting.problem}`);
-      } else if (path === "workspace.lints" || path.startsWith("workspace.lints.")) {
-        problems.push(`line ${entry.line}: ${key} spells ${path} as a dotted key or inline table`);
-      }
+    const levels = new Map<string, LintLevel>();
+    for (const [lint, value] of Object.entries(lints)) {
+      const level = lintLevel(value);
+      if (typeof level === "string") levels.set(lint, level);
+      else problems.push(`[workspace.lints.${tool}] ${lint}: ${level.problem}`);
     }
-    if (tool !== undefined) tools.set(tool, lints);
+    tools.set(tool, levels);
   }
   if (problems.length > 0) {
     throw new Error(
-      `${label} [workspace.lints] uses a layout the workspace lint floor cannot read; write each lint on one line of its ` +
-      "[workspace.lints.<tool>] table as `name = \"level\"` or `name = { level = \"level\", priority = N }`:\n" +
+      `${label} [workspace.lints] sets lints whose level the workspace lint floor cannot read; set each to one of ` +
+      `${LINT_LEVELS.join(", ")}, as \`name = "level"\` or \`name = { level = "level", priority = N }\`:\n` +
       problems.join("\n"),
     );
   }
@@ -232,8 +197,8 @@ export async function checkWorkspaceLints({ workspace, manifestPath = "Cargo.tom
       const actual = lints.get(tool)?.get(lint);
       if (actual === undefined) {
         violations.push(`[workspace.lints.${tool}] ${lint} is missing; add ${lint} = "${minimum}" or stricter`);
-      } else if (lintLevelRank(actual.level) < lintLevelRank(minimum)) {
-        violations.push(`[workspace.lints.${tool}] ${lint} is "${actual.level}" (line ${actual.line}); raise it to "${minimum}" or stricter`);
+      } else if (lintLevelRank(actual) < lintLevelRank(minimum)) {
+        violations.push(`[workspace.lints.${tool}] ${lint} is "${actual}"; raise it to "${minimum}" or stricter`);
       }
     }
   }
