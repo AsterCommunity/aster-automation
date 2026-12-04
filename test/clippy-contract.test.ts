@@ -12,10 +12,12 @@ import {
   loadClippyContract,
   lockedVersions,
   planClippyContract,
+  readLockfile,
   requiredEntries,
   validateClippyContract,
   validateClippyContractFile,
 } from "../src/clippy-contract.ts";
+import { parseToml } from "../src/cargo-manifest.ts";
 import { validateConfig } from "../src/config.ts";
 import { property } from "../src/decode.ts";
 import { config } from "./fixture-config.ts";
@@ -67,8 +69,8 @@ test("versions follow semantic precedence including pre-releases", () => {
 });
 
 test("the contract follows the oldest locked copy of the crate", () => {
-  assert.deepEqual(lockedVersions(lock("0.1.0-alpha.7", "0.1.0-alpha.5"), "aster_forge_db"), ["0.1.0-alpha.5", "0.1.0-alpha.7"]);
-  assert.deepEqual(lockedVersions(lock(), "aster_forge_db"), []);
+  assert.deepEqual(lockedVersions(readLockfile(lock("0.1.0-alpha.7", "0.1.0-alpha.5")).get("aster_forge_db") ?? []), ["0.1.0-alpha.5", "0.1.0-alpha.7"]);
+  assert.equal(readLockfile(lock()).get("aster_forge_db"), undefined);
   assert.deepEqual(requiredEntries(contract, undefined), []);
   assert.deepEqual(requiredEntries(contract, "0.1.0-alpha.5"), []);
   assert.deepEqual(requiredEntries(contract, "0.1.0-alpha.6").map((entry) => entry.path), ["sea_orm::TransactionTrait::begin"]);
@@ -163,7 +165,7 @@ test("quoted keys are the same array, never a duplicate", async () => {
       assert.equal((content.match(/disallowed-methods/g) || []).length, 1, content);
     });
     await withWorkspace({ lockVersions: ["0.1.0-alpha.6"], clippy: `${key} = [\n]\ndisallowed-methods = [\n]\n` }, async (root) => {
-      await assert.rejects(planClippyContract({ workspace: root, contract }), /more than once/);
+      await assert.rejects(planClippyContract({ workspace: root, contract }), /clippy\.toml is not valid TOML at line 3/);
     });
   }
 });
@@ -179,16 +181,64 @@ test("CRLF files keep their line endings", async () => {
 test("malformed layouts are rejected instead of producing duplicate keys", async () => {
   const cases: [string, RegExp][] = [
     ["disallowed-methods = [{ path = \"a::b\" }]\n", /multi-line array/],
-    ["disallowed-methods = [\n]\ndisallowed-methods = [\n]\n", /more than once/],
+    ["disallowed-methods = [\n]\ndisallowed-methods = [\n]\n", /^Error: clippy\.toml is not valid TOML at line 3, column 1: /],
+    ["disallowed-methods = \"a::b\"\n", /disallowed-methods must be an array/],
     [`disallowed-methods = [\n  ${BEGIN_MARKER}\n]\n`, /unterminated/],
     [`  ${BEGIN_MARKER}\n  ${END_MARKER}\ndisallowed-methods = [\n]\n`, /inside the disallowed-methods array/],
-    ["disallowed-methods = [\n  { path = \"a::b\" },\n", /close with/],
+    ["disallowed-methods = [\n  { path = \"a::b\", reason = \"x\" }]\n", /close with/],
+    ["disallowed-methods = [\n  { path = \"a::b\" },\n", /^Error: clippy\.toml is not valid TOML at line 3/],
   ];
   for (const [clippy, error] of cases) {
     await withWorkspace({ lockVersions: ["0.1.0-alpha.6"], clippy }, async (root) => {
       await assert.rejects(planClippyContract({ workspace: root, contract }), error, clippy);
     });
   }
+});
+
+test("an array line TOML does not read as the top-level key is never edited", async () => {
+  const cases: [string, RegExp][] = [
+    // Inside a multi-line string.
+    ["notes = '''\ndisallowed-methods = [\n]\n'''\n", /line that TOML does not read as the top-level key/],
+    // In a table: clippy reads only the top-level key.
+    ["[other]\ndisallowed-methods = [\n]\n", /line that TOML does not read as the top-level key/],
+    // Beside the real key.
+    ["disallowed-methods = [\n]\nnotes = \"\"\"\ndisallowed-methods = [\n\"\"\"\n", /line that TOML does not read as the top-level key/],
+    // The only matching line is in a string, beside a single-line top-level
+    // array whose entries are already the required ones.
+    ["disallowed-methods = [{ path = \"sea_orm::TransactionTrait::begin\", reason = \"x\" }]\nnotes = \"\"\"\ndisallowed-methods = [\n]\n\"\"\"\n", /the managed block would not be read as entries of the top-level disallowed-methods array/],
+    // Appending the key at the end would put it in the table.
+    ["[other]\nx = 1\n", /cannot be synchronized safely: the managed block would not be read as entries of the top-level disallowed-methods array/],
+  ];
+  for (const [clippy, error] of cases) {
+    await withWorkspace({ lockVersions: ["0.1.0-alpha.6"], clippy }, async (root) => {
+      await assert.rejects(planClippyContract({ workspace: root, contract }), error, clippy);
+    });
+  }
+});
+
+test("the synchronized file reads back as the owned entries plus the managed block", async () => {
+  const owned = [
+    "too-many-arguments-threshold = 9",
+    "notes = '''",
+    "not = [ a table",
+    "'''",
+    "\"disallowed-methods\" = [ # owned first",
+    "  { path = \"std::env::set_var\", reason = \"product rule\" },",
+    "]",
+    "",
+  ].join("\n");
+  await withWorkspace({ lockVersions: ["0.1.0-alpha.7"], clippy: owned }, async (root) => {
+    const parsed = parseToml(await sync(root), "clippy.toml");
+    assert.equal(parsed["too-many-arguments-threshold"], 9n);
+    assert.equal(parsed["notes"], "not = [ a table\n");
+    assert.deepEqual(JSON.parse(JSON.stringify(parsed["disallowed-methods"])), [
+      ...contract.entries.map(({ path, reason }) => ({ path, reason })),
+      { path: "std::env::set_var", reason: "product rule" },
+    ]);
+    // A second sync reads the block back and changes nothing.
+    const plan = await planClippyContract({ workspace: root, contract });
+    assert.equal(plan.inSync, true);
+  });
 });
 
 test("the shipped contract is valid and sorted by introduction", async () => {

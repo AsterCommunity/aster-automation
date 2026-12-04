@@ -111,6 +111,14 @@
         }
       }
     },
+    "workspaceLintFloor": {
+      "type": "object",
+      "description": "Opt-in check that the root Cargo.toml sets every lint of contracts/workspace-lints.json in [workspace.lints.<tool>] at its floor level or stricter. See the README's Workspace lint floor section",
+      "additionalProperties": false,
+      "properties": {
+        "manifestPath": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative root Cargo.toml of the workspace; defaults to Cargo.toml" }
+      }
+    },
     "forgeAdoption": {
       "type": "object",
       "description": "AsterForge only: opt-in downstream repositories that get an adoption issue after a release batch is published (forge-adoption-issues mode)",

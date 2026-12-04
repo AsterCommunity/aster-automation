@@ -8,8 +8,9 @@
  * or a release tag, see {@link automationPinIssue}), every
  * configured path pattern to match a tracked file, and (when configured) the
  * clippy contract block to be in sync, the configured Rust files to pass the
- * message-classification guard and the shipping workspace members to enable
- * no test-only feature.
+ * message-classification guard, the shipping workspace members to enable
+ * no test-only feature and the root manifest to meet the workspace lint
+ * floor.
  */
 
 import { readdir, readFile } from "node:fs/promises";
@@ -25,6 +26,8 @@ import { validateMessageClassification } from "./message-classification.ts";
 import type { MessageClassificationValidation } from "./message-classification.ts";
 import { checkTestOnlyFeatures } from "./test-only-features.ts";
 import type { TestOnlyFeatureValidation } from "./test-only-features.ts";
+import { checkWorkspaceLints } from "./workspace-lints.ts";
+import type { WorkspaceLintValidation } from "./workspace-lints.ts";
 import { ALL_PATHS, pullRequestPaths, workflowName } from "./workflow-triggers.ts";
 import type { PullRequestPaths } from "./workflow-triggers.ts";
 
@@ -54,6 +57,7 @@ export interface RepositoryContractResult {
   clippyContract: ClippyValidation | null;
   messageClassification: MessageClassificationValidation | null;
   testOnlyFeatures: TestOnlyFeatureValidation | null;
+  workspaceLintFloor: WorkspaceLintValidation | null;
 }
 
 // A full commit SHA, a moving minor release tag (`v0.1`) or an exact release
@@ -215,6 +219,9 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
       exclude: config.testOnlyFeatureGuard.exclude,
     })
     : null;
+  const workspaceLintFloor = config.workspaceLintFloor
+    ? await checkWorkspaceLints({ workspace, manifestPath: config.workspaceLintFloor.manifestPath })
+    : null;
   return {
     outcome: "validated_repository_contract",
     workflowCount: workflows.length,
@@ -224,5 +231,6 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
     clippyContract: clippy,
     messageClassification,
     testOnlyFeatures,
+    workspaceLintFloor,
   };
 }

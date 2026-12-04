@@ -38,6 +38,18 @@ test("label colors must be six-digit hex strings, not values that stringify to o
   assert.equal(validateConfig(withColor("123456")).labels.definitions["Extra"]?.color, "123456");
 });
 
+test("workspaceLintFloor takes an optional repository-relative manifest", () => {
+  const withFloor = (floor: unknown) => ({ ...config, workspaceLintFloor: floor });
+  assert.deepEqual(validateConfig(withFloor({})).workspaceLintFloor, {});
+  assert.deepEqual(validateConfig(withFloor({ manifestPath: "rust/Cargo.toml" })).workspaceLintFloor, { manifestPath: "rust/Cargo.toml" });
+  assert.equal(validateConfig(config).workspaceLintFloor, undefined);
+  assert.throws(() => validateConfig(withFloor(true)), /workspaceLintFloor must be an object/);
+  assert.throws(() => validateConfig(withFloor([])), /workspaceLintFloor must be an object/);
+  assert.throws(() => validateConfig(withFloor({ manifestpath: "Cargo.toml" })), /workspaceLintFloor has unknown fields: manifestpath/);
+  assert.throws(() => validateConfig(withFloor({ manifestPath: "/abs/Cargo.toml" })), /workspaceLintFloor\.manifestPath must be repository-relative/);
+  assert.throws(() => validateConfig(withFloor({ manifestPath: "../Cargo.toml" })), /workspaceLintFloor\.manifestPath must be repository-relative/);
+});
+
 test("testOnlyFeatureGuard takes an optional repository-relative manifest and unique exclusions", () => {
   const withGuard = (guard: unknown) => ({ ...config, testOnlyFeatureGuard: guard });
   assert.deepEqual(validateConfig(withGuard({})).testOnlyFeatureGuard, {});
