@@ -327,6 +327,23 @@ test("the shipped contract is valid and sorted by introduction", async () => {
     assert.equal(entry.since, "0.1.0-beta.1");
     assert.match(entry.reason, /aster_forge_db_migration::run_product_migrations/);
   }
+  // Entities never create tables: every SeaORM entry point that builds or applies DDL from an
+  // entity, gated with the MigratorTrait entries on the release that ships run_product_migrations.
+  const entityDdl = shipped.entries.filter((entry) => entry.path.startsWith("sea_orm::Schema::") || entry.path.startsWith("sea_orm::SchemaBuilder::"));
+  assert.deepEqual(entityDdl.map((entry) => entry.path), [
+    "sea_orm::Schema::create_table_from_entity",
+    "sea_orm::Schema::create_table_with_index_from_entity",
+    "sea_orm::Schema::create_index_from_entity",
+    "sea_orm::Schema::create_enum_from_entity",
+    "sea_orm::Schema::create_enum_from_active_enum",
+    "sea_orm::SchemaBuilder::register",
+    "sea_orm::SchemaBuilder::apply",
+  ]);
+  for (const entry of entityDdl) {
+    assert.equal(entry.crate, "aster_forge_db_migration");
+    assert.equal(entry.since, "0.1.0-beta.1");
+    assert.match(entry.reason, /^entities never create tables: .*migration entries.*aster_forge_db_migration::run_product_migrations.*assert_schema_equals_entities/);
+  }
   assert.throws(() => validateClippyContract({ ...shipped, entries: [...shipped.entries, item(shipped.entries, 0)] }), /twice/);
   assert.throws(() => validateClippyContract({ ...shipped, entries: [{ path: "begin", reason: "x", since: "0.1.0" }] }), /not a Rust path/);
 });
