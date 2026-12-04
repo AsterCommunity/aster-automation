@@ -26,6 +26,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 
 import { compareVersions, lockedPackages, packageSpec, parseVersion } from "./clippy-contract.ts";
+import { manifestString, readManifestTables } from "./cargo-manifest.ts";
 import { arrayOf, field, isUnknownArray, string } from "./decode.ts";
 
 /** README section describing the rule; included in every report. */
@@ -121,36 +122,17 @@ export async function loadTestOnlyFeatureContract(): Promise<TestOnlyFeatureCont
  *
  * @param manifest - Root Cargo.toml text.
  * @returns 1, 2 or 3.
+ * @throws Error from {@link readManifestTables} for a table or key defined twice.
  */
 export function effectiveResolver(manifest: string): number {
-  const tables = new Map<string, Map<string, string>>();
-  let current: Map<string, string> | undefined;
-  for (const raw of manifest.split(/\r?\n/)) {
-    const line = raw.trim();
-    const header = /^\[\s*([^[\]]+?)\s*\]\s*(#.*)?$/.exec(line);
-    if (header) {
-      current = new Map();
-      tables.set(header[1] ?? "", current);
-      continue;
-    }
-    // `[[bin]]` and other arrays of tables never hold these keys.
-    if (line.startsWith("[[")) {
-      current = undefined;
-      continue;
-    }
-    const pair = /^([A-Za-z0-9_.-]+)\s*=\s*(.*)$/.exec(line);
-    // A trailing comment ends the value; these values never contain `#`.
-    if (pair && current) current.set(pair[1] ?? "", (pair[2] ?? "").replace(/\s*#.*$/, ""));
-  }
-  const text = (value: string | undefined): string | undefined => /^(["'])([^"']*)\1/.exec(value ?? "")?.[2];
-  const fromWorkspace = (value: string | undefined): boolean => value !== undefined && /^\{\s*workspace\s*=\s*true\s*\}/.test(value);
-  const workspace = tables.get("workspace");
-  const pkg = tables.get("package");
-  const declared = text(workspace?.get("resolver")) ?? text(pkg?.get("resolver"));
+  const tables = readManifestTables(manifest);
+  const value = (table: string, key: string): string | undefined => tables.get(table)?.entries.get(key)?.value;
+  const fromWorkspace = (text: string | undefined): boolean => text !== undefined && /^\{\s*workspace\s*=\s*true\s*\}/.test(text);
+  const declared = manifestString(value("workspace", "resolver")) ?? manifestString(value("package", "resolver"));
   if (declared !== undefined) return Number(declared);
-  if (!pkg) return 1;
-  const inherited = pkg.get("edition.workspace") === "true" || fromWorkspace(pkg.get("edition"));
-  const edition = inherited ? text(tables.get("workspace.package")?.get("edition")) : text(pkg.get("edition"));
+  if (!tables.has("package")) return 1;
+  const inherited = value("package", "edition.workspace") === "true" || fromWorkspace(value("package", "edition"));
+  const edition = manifestString(inherited ? value("workspace.package", "edition") : value("package", "edition"));
   if (edition === undefined || Number(edition) < 2021) return 1;
   return Number(edition) >= 2024 ? 3 : 2;
 }
