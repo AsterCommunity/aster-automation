@@ -14,7 +14,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { isTomlTable, parseToml } from "./cargo-manifest.ts";
+import { isTomlTable, parseToml, type TomlTable } from "./cargo-manifest.ts";
 import { field, isUnknownArray } from "./decode.ts";
 
 /**
@@ -323,7 +323,8 @@ async function readOptional(path: string): Promise<string | undefined> {
  * @returns The new text, or undefined when no file is needed (no file and no entries).
  * @throws Error when `current` is not valid TOML or its `disallowed-methods`
  *   is not an array, from {@link locateManagedBlock} for a file it cannot
- *   edit safely, or when an entry would not be in the array after the edit.
+ *   edit safely, or when the edited file would not read as the same file
+ *   with exactly the managed entries added to its top-level array.
  */
 export function renderClippyContent(current: string | undefined, entries: readonly Pick<ClippyContractEntry, "path" | "reason">[]): string | undefined {
   const managed = renderManagedLines(entries);
@@ -333,25 +334,47 @@ export function renderClippyContent(current: string | undefined, entries: readon
   const declared = current === undefined ? undefined : parseToml(current, "clippy.toml")["disallowed-methods"];
   if (declared !== undefined && !Array.isArray(declared)) throw new Error("clippy.toml disallowed-methods must be an array");
   const { arrayStart, begin, end } = locateManagedBlock(lines, declared !== undefined);
-  let next: string[];
+  // The managed lines go between `before` and `after`.
+  let before: string[];
+  let after: string[];
   if (begin >= 0) {
-    next = [...lines.slice(0, begin), ...managed, ...lines.slice(end + 1)];
+    [before, after] = [lines.slice(0, begin), lines.slice(end + 1)];
   } else if (entries.length === 0) {
-    next = lines;
+    if (lines.length === 0) return current === undefined ? undefined : "";
+    return `${lines.join(newline)}${newline}`;
   } else if (arrayStart >= 0) {
-    next = [...lines.slice(0, arrayStart + 1), ...managed, ...lines.slice(arrayStart + 1)];
+    [before, after] = [lines.slice(0, arrayStart + 1), lines.slice(arrayStart + 1)];
   } else {
-    next = [...lines, ...(lines.length > 0 ? [""] : []), "disallowed-methods = [", ...managed, "]"];
+    [before, after] = [[...lines, ...(lines.length > 0 ? [""] : []), "disallowed-methods = ["], ["]"]];
   }
-  if (next.length === 0) return current === undefined ? undefined : "";
-  const content = `${next.join(newline)}${newline}`;
-  // The block is edited as text, so read the result back: every entry must
-  // be in the top-level array, not in a string or a table the lines missed.
-  const written = parseToml(content, "the synchronized clippy.toml")["disallowed-methods"];
-  const paths = new Set(Array.isArray(written) ? written.flatMap((entry) => (isTomlTable(entry) ? [entry["path"]] : [])) : []);
-  const lost = entries.filter((entry) => !paths.has(entry.path)).map((entry) => entry.path);
-  if (lost.length > 0) throw new Error(`clippy.toml cannot be synchronized safely: ${lost.join(", ")} would not be in its disallowed-methods array`);
+  const content = `${[...before, ...managed, ...after].join(newline)}${newline}`;
+  // The block is placed by its lines, so read the result back against the
+  // file without the block: it must add exactly the managed entries,
+  // contiguously, to the top-level array and change nothing else, which a
+  // block placed in a string or another table would.
+  const written = parseToml(content, "the synchronized clippy.toml");
+  const owned = parseToml(`${[...before, ...after].join(newline)}${newline}`, "clippy.toml without the managed block");
+  if (!addsOnlyManagedEntries(written, owned, entries)) {
+    throw new Error("clippy.toml cannot be synchronized safely: the managed block would not be read as entries of the top-level disallowed-methods array");
+  }
   return content;
+}
+
+// Compares parsed TOML by value; integers are bigint, which JSON cannot hold.
+function sameToml(left: unknown, right: unknown): boolean {
+  const text = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => (typeof item === "bigint" ? `${item}n` : item));
+  return text(left) === text(right);
+}
+
+function addsOnlyManagedEntries(written: TomlTable, owned: TomlTable, entries: readonly Pick<ClippyContractEntry, "path" | "reason">[]): boolean {
+  const { "disallowed-methods": array = [], ...writtenRest } = written;
+  const { "disallowed-methods": ownedArray = [], ...ownedRest } = owned;
+  if (!Array.isArray(array) || !Array.isArray(ownedArray) || !sameToml(writtenRest, ownedRest)) return false;
+  const managed = entries.map(({ path, reason }) => ({ path, reason }));
+  for (let at = 0; at + managed.length <= array.length; at += 1) {
+    if (sameToml(array.slice(at, at + managed.length), managed) && sameToml([...array.slice(0, at), ...array.slice(at + managed.length)], ownedArray)) return true;
+  }
+  return false;
 }
 
 /** Options for {@link planClippyContract}. */

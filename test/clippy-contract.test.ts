@@ -203,8 +203,11 @@ test("an array line TOML does not read as the top-level key is never edited", as
     ["[other]\ndisallowed-methods = [\n]\n", /line that TOML does not read as the top-level key/],
     // Beside the real key.
     ["disallowed-methods = [\n]\nnotes = \"\"\"\ndisallowed-methods = [\n\"\"\"\n", /line that TOML does not read as the top-level key/],
+    // The only matching line is in a string, beside a single-line top-level
+    // array whose entries are already the required ones.
+    ["disallowed-methods = [{ path = \"sea_orm::TransactionTrait::begin\", reason = \"x\" }]\nnotes = \"\"\"\ndisallowed-methods = [\n]\n\"\"\"\n", /the managed block would not be read as entries of the top-level disallowed-methods array/],
     // Appending the key at the end would put it in the table.
-    ["[other]\nx = 1\n", /cannot be synchronized safely: sea_orm::TransactionTrait::begin would not be in its disallowed-methods array/],
+    ["[other]\nx = 1\n", /cannot be synchronized safely: the managed block would not be read as entries of the top-level disallowed-methods array/],
   ];
   for (const [clippy, error] of cases) {
     await withWorkspace({ lockVersions: ["0.1.0-alpha.6"], clippy }, async (root) => {
