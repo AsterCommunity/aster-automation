@@ -234,7 +234,7 @@ Every caller of the action in a repository uses the same pin, in one of three fo
 | `vX.Y.Z`, such as `v0.1.0` | exactly that release | a repository that reviews every release before it runs |
 | a full 40-character commit SHA | exactly that commit | an unreleased fix, or a repository that wants no tag in its trust boundary |
 
-`validate-repository` rejects branches (`@main`), short SHAs, other tag shapes (`v0`, `v0.1-rc`) and callers with different pins.
+`validate-repository` rejects branches (`@main`), short SHAs, other tag shapes (`v0`, `v0.1-rc`) and callers with different pins. It checks the pin's shape offline, not that the tag or commit exists: a pin to a release that was never cut passes the check and fails when GitHub resolves the action.
 
 Release tags are part of the trust boundary: a tag ruleset restricts creating, updating and deleting `v*` tags to repository admins, `vX.Y.Z` never moves, and `vX.Y` only moves forward to the latest patch release of its minor line. A patch release keeps every mode, input and configuration field; a change callers must act on gets a new minor version, which each repository adopts by changing its pin. Releases are cut as described in [`docs/releasing.md`](docs/releasing.md).
 
