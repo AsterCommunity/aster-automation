@@ -25,7 +25,8 @@ import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 
-import { compareVersions, lockedPackages, packageSpec, parseVersion } from "./clippy-contract.ts";
+import { compareVersions, packageSpec, parseVersion, readLockfile } from "./clippy-contract.ts";
+import { isTomlTable, parseToml, type TomlTable, type TomlValue } from "./cargo-manifest.ts";
 import { arrayOf, field, isUnknownArray, string } from "./decode.ts";
 
 /** README section describing the rule; included in every report. */
@@ -117,42 +118,24 @@ export async function loadTestOnlyFeatureContract(): Promise<TestOnlyFeatureCont
  * package's edition (inherited from `[workspace.package]` when it says
  * `workspace = true`). A virtual workspace without `resolver` uses 1.
  *
- * Only the keys involved are read, as single-line `key = value` pairs.
- *
  * @param manifest - Root Cargo.toml text.
  * @returns 1, 2 or 3.
+ * @throws Error from {@link parseToml} when the manifest is not valid TOML.
  */
 export function effectiveResolver(manifest: string): number {
-  const tables = new Map<string, Map<string, string>>();
-  let current: Map<string, string> | undefined;
-  for (const raw of manifest.split(/\r?\n/)) {
-    const line = raw.trim();
-    const header = /^\[\s*([^[\]]+?)\s*\]\s*(#.*)?$/.exec(line);
-    if (header) {
-      current = new Map();
-      tables.set(header[1] ?? "", current);
-      continue;
-    }
-    // `[[bin]]` and other arrays of tables never hold these keys.
-    if (line.startsWith("[[")) {
-      current = undefined;
-      continue;
-    }
-    const pair = /^([A-Za-z0-9_.-]+)\s*=\s*(.*)$/.exec(line);
-    // A trailing comment ends the value; these values never contain `#`.
-    if (pair && current) current.set(pair[1] ?? "", (pair[2] ?? "").replace(/\s*#.*$/, ""));
-  }
-  const text = (value: string | undefined): string | undefined => /^(["'])([^"']*)\1/.exec(value ?? "")?.[2];
-  const fromWorkspace = (value: string | undefined): boolean => value !== undefined && /^\{\s*workspace\s*=\s*true\s*\}/.test(value);
-  const workspace = tables.get("workspace");
-  const pkg = tables.get("package");
-  const declared = text(workspace?.get("resolver")) ?? text(pkg?.get("resolver"));
+  const root = parseToml(manifest, "Cargo.toml");
+  const table = (value: TomlValue | undefined): TomlTable => (isTomlTable(value) ? value : {});
+  const string = (value: TomlValue | undefined): string | undefined => (typeof value === "string" ? value : undefined);
+  const workspace = table(root["workspace"]);
+  const pkg = root["package"];
+  const declared = string(workspace["resolver"]) ?? string(table(pkg)["resolver"]);
   if (declared !== undefined) return Number(declared);
-  if (!pkg) return 1;
-  const inherited = pkg.get("edition.workspace") === "true" || fromWorkspace(pkg.get("edition"));
-  const edition = inherited ? text(tables.get("workspace.package")?.get("edition")) : text(pkg.get("edition"));
-  if (edition === undefined || Number(edition) < 2021) return 1;
-  return Number(edition) >= 2024 ? 3 : 2;
+  if (pkg === undefined) return 1;
+  const edition = table(pkg)["edition"];
+  const inherited = isTomlTable(edition) && edition["workspace"] === true;
+  const effective = string(inherited ? table(workspace["package"])["edition"] : edition);
+  if (effective === undefined || Number(effective) < 2021) return 1;
+  return Number(effective) >= 2024 ? 3 : 2;
 }
 
 interface WorkspaceMetadata {
@@ -342,8 +325,9 @@ export interface SkippedEntry {
 export function applicableCopies(contract: TestOnlyFeatureContract, lock: string): { checked: CheckedCopy[]; skipped: SkippedEntry[] } {
   const checked = new Map<string, CheckedCopy>();
   const skipped: SkippedEntry[] = [];
+  const packages = readLockfile(lock);
   for (const entry of contract.entries) {
-    const copies = lockedPackages(lock, entry.crate);
+    const copies = packages.get(entry.crate) ?? [];
     if (copies.length === 0) {
       skipped.push({ crate: entry.crate, features: entry.features, reason: "not in Cargo.lock" });
       continue;

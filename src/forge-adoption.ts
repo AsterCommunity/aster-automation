@@ -18,7 +18,7 @@
 
 import { spawnSync } from "node:child_process";
 
-import { compareVersions, loadClippyContract, lockedPackages, packageSpec, parseVersion } from "./clippy-contract.ts";
+import { compareVersions, loadClippyContract, packageSpec, parseVersion, readLockfile } from "./clippy-contract.ts";
 import type { ClippyContract, ClippyContractEntry } from "./clippy-contract.ts";
 import type { AutomationConfig } from "./config.ts";
 import { arrayOf, field } from "./decode.ts";
@@ -276,8 +276,9 @@ export interface LockedCrate {
  * copies are not registry releases.
  */
 export function crateUpdates(lock: string, crates: readonly PlannedCrate[]): { locked: LockedCrate[]; outdated: LockedCrate[] } {
+  const packages = readLockfile(lock);
   const locked = crates.flatMap(({ name, version }) => {
-    const all = lockedPackages(lock, name);
+    const all = packages.get(name) ?? [];
     const registry = all.filter((entry) => entry.registry).sort((left, right) => compareVersions(left.version, right.version));
     const specs = registry.filter((entry) => compareVersions(entry.version, version) < 0).map((entry) => packageSpec(name, entry, all));
     return registry.length > 0 ? [{ name, locked: registry.map((entry) => entry.version), version, specs }] : [];

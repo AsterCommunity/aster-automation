@@ -195,6 +195,15 @@ function testOnlyFeatureGuard(value: unknown, path: string) {
   return value;
 }
 
+function workspaceLintFloor(value: unknown, path: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
+  // A misspelt key would silently check the default manifest instead.
+  const unknown = Object.keys(value).filter((key) => key !== "manifestPath");
+  if (unknown.length > 0) throw new Error(`${path} has unknown fields: ${unknown.join(", ")}`);
+  optionalField(value, "manifestPath", `${path}.manifestPath`, requireRelativePath);
+  return value;
+}
+
 // `owner/repo` with GitHub's allowed characters; also keeps the name safe to
 // embed in API paths and in the hidden issue marker.
 function requireRepository(value: unknown, path: string): string {
@@ -262,6 +271,7 @@ export function validateConfig(config: unknown) {
   optionalField(config, "clippyContract", "clippyContract", clippyContract);
   optionalField(config, "messageClassificationGuard", "messageClassificationGuard", messageClassificationGuard);
   optionalField(config, "testOnlyFeatureGuard", "testOnlyFeatureGuard", testOnlyFeatureGuard);
+  optionalField(config, "workspaceLintFloor", "workspaceLintFloor", workspaceLintFloor);
   optionalField(config, "forgeAdoption", "forgeAdoption", forgeAdoption);
   field(config, "diagnosticHints", "diagnosticHints", arrayOf(diagnosticHint));
   return config;
@@ -295,6 +305,9 @@ export function validateConfig(config: unknown) {
  *   `Cargo.toml` (default `Cargo.toml`) of the workspace whose shipping
  *   members must not enable a test-only feature of the bundled contract, and
  *   the members that do not ship (`exclude`, by package name).
+ * - `workspaceLintFloor` (optional): the repository-relative root
+ *   `Cargo.toml` (default `Cargo.toml`) whose `[workspace.lints]` must meet
+ *   the bundled lint floor.
  * - `forgeAdoption` (optional, AsterForge only): the release plan and
  *   changelog paths, the label of adoption issues (it must already exist in
  *   every subscriber) and the subscribed downstream repositories.
