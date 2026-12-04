@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { pullRequestPaths, workflowName } from "../src/workflow-triggers.ts";
+import { pullRequestPaths, usesReferences, workflowName } from "../src/workflow-triggers.ts";
 
 // Joins lines into a workflow file.
 function workflow(...lines: string[]): string {
@@ -158,3 +158,30 @@ test("workflow names are unquoted and comments removed", () => {
   assert.equal(workflowName(workflow("name: \"E2E\"")), "E2E");
   assert.equal(workflowName(workflow("jobs:", "  build:", "    name: Build")), undefined);
 });
+
+test("uses references are read from uses keys with their quotes removed", () => {
+  const source = workflow(
+    "# uses: 'a/commented@main'",
+    "jobs:",
+    "  call:",
+    "    uses: \"a/reusable/.github/workflows/w.yml@v1\" # v1.2.0",
+    "  build:",
+    "    steps:",
+    "      - uses: 'a/quoted@v2'",
+    "      - uses: a/plain@v0.1'backup",
+    "      - uses: 'it''s/escaped@v3'",
+    "      - uses: ./.github/actions/local",
+    "      - run: echo uses: a/text@v4",
+    "    more: [{ uses: 'a/flow@v5', with: { x: 1 } }, {uses: a/flow-plain@v6}]",
+    "      - uses: 'a/trailing@v7' junk",
+  );
+  assert.deepEqual(usesReferences(source), [
+    { action: "a/reusable/.github/workflows/w.yml", ref: "v1" },
+    { action: "a/quoted", ref: "v2" },
+    { action: "a/plain", ref: "v0.1'backup" },
+    { action: "it's/escaped", ref: "v3" },
+    { action: "a/flow", ref: "v5" },
+    { action: "a/flow-plain", ref: "v6" },
+  ]);
+});
+

@@ -14,6 +14,10 @@
  * `pull_request` / `pull_request_target` subtrees are interpreted; anything
  * else in them that the reader cannot interpret is reported as an error
  * rather than guessed, so an unreadable trigger never passes validation.
+ *
+ * The same reader also lists the `uses:` references of a workflow, so the
+ * shared automation pin is checked against actual `uses:` keys rather than
+ * comments or text that merely contains `uses:`.
  */
 
 /** The `paths` value a rule uses for a workflow without a paths filter. */
@@ -356,4 +360,52 @@ export function pullRequestPaths(source: string): PullRequestPaths {
     if (result.kind === "filtered") paths.push(...result.paths.filter((path) => !paths.includes(path)));
   }
   return { kind: "filtered", paths };
+}
+
+/** A `uses:` reference `action@ref` of a workflow step or reusable workflow. */
+export interface UsesReference {
+  /** Everything before the first `@`, such as `actions/checkout`. */
+  action: string;
+  /** Everything after the first `@`, such as `v6` or a commit SHA. */
+  ref: string;
+}
+
+// A `uses:` key in key position: at the line start (or after `- `) in a
+// block mapping, or after `{` / `,` in a flow mapping.
+const USES_KEY = /(^\s*(?:-\s+)?|[{,]\s*)uses:\s*/g;
+
+// The scalar at the start of `text`, unquoted. A plain scalar runs to the end
+// of the line, or in a flow mapping to the `,` / `}` that ends it, so a quote
+// inside it (`@v0.1'backup`) is part of the value. A quoted scalar followed by
+// anything else is invalid YAML and yields `undefined`.
+function leadingScalar(text: string, flow: boolean): string | undefined {
+  const end = flow ? /^\s*(?:[,}].*)?$/ : /^\s*$/;
+  const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')/.exec(text);
+  if (quoted) {
+    if (!end.test(text.slice(quoted[0].length))) return undefined;
+    return quoted[1] ?? quoted[2]?.replaceAll("''", "'");
+  }
+  return (flow ? /^[^,}]*/.exec(text)?.[0] ?? "" : text).trim();
+}
+
+/**
+ * Lists the `uses:` references of a workflow file with their quotes removed.
+ * Comments are ignored, so `# uses: x@main` is not a reference. References
+ * without `@`, such as a local `./.github/actions/x`, are skipped.
+ *
+ * @param source - Workflow file contents.
+ * @returns The references in file order.
+ */
+export function usesReferences(source: string): UsesReference[] {
+  const references: UsesReference[] = [];
+  for (const raw of source.split(/\r?\n/)) {
+    const line = stripComment(raw);
+    for (const match of line.matchAll(USES_KEY)) {
+      const flow = /[{,]/.test(match[1] ?? "");
+      const value = leadingScalar(line.slice(match.index + match[0].length), flow);
+      const at = value?.indexOf("@") ?? -1;
+      if (value !== undefined && at > 0) references.push({ action: value.slice(0, at), ref: value.slice(at + 1) });
+    }
+  }
+  return references;
 }

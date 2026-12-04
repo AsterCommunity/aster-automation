@@ -25,7 +25,7 @@ import { validateMessageClassification } from "./message-classification.ts";
 import type { MessageClassificationValidation } from "./message-classification.ts";
 import { checkTestOnlyFeatures } from "./test-only-features.ts";
 import type { TestOnlyFeatureValidation } from "./test-only-features.ts";
-import { ALL_PATHS, pullRequestPaths, workflowName } from "./workflow-triggers.ts";
+import { ALL_PATHS, pullRequestPaths, usesReferences, workflowName } from "./workflow-triggers.ts";
 import type { PullRequestPaths } from "./workflow-triggers.ts";
 
 /**
@@ -178,14 +178,12 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
       workflowFiles.set(name, [...(workflowFiles.get(name) ?? []), { file, source }]);
     }
     if (name === "CI Diagnostics") subscriptions = subscribedWorkflows(source);
-    // A quoted `uses:` scalar is read without its quotes, so quoting cannot
-    // hide a caller from the pin check. The action and pin groups always
-    // participate, so `?? ""` never applies.
-    for (const match of source.matchAll(/uses:\s*(["']?)([^\s@"']+)@([^\s#"']+)\1/g)) {
-      const action = match[2] ?? "";
-      const pin = match[3] ?? "";
-      if (action === "AsterCommunity/aster-automation") pins.add(pin);
-      else if (!/^[0-9a-f]{40}$/.test(pin)) mutableActionPins.push({ file, pin });
+    // References are read without their quotes, so quoting cannot hide a
+    // caller from the pin check, and a plain scalar is read whole, so a
+    // suffix such as `@v0.1'backup` is checked rather than cut off.
+    for (const { action, ref } of usesReferences(source)) {
+      if (action === "AsterCommunity/aster-automation") pins.add(ref);
+      else if (!/^[0-9a-f]{40}$/.test(ref)) mutableActionPins.push({ file, pin: ref });
     }
   }
   const configured = config.workflows.map((workflow) => workflow.name);
