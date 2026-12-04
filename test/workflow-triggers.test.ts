@@ -198,7 +198,29 @@ test("uses references are read from uses keys with their quotes removed", () => 
   ]);
 });
 
+test("uses references follow quoted scalars and flow mappings across lines", () => {
+  const source = workflow(
+    "jobs:",
+    "  build:",
+    "    steps:",
+    "      - run: 'echo",
+    "          uses: a/in-string@main # not a comment",
+    "          it''s done'",
+    "      - { name: Automation, # a comment",
+    "          uses: a/flow-across-lines@v1 }",
+    "      - run: \"echo [x\"",
+    "      - run: 'it''s {x'",
+    "      - uses: a/after@v2",
+  );
+  assert.deepEqual(usesReferences(source), [
+    { action: "a/flow-across-lines", ref: "v1" },
+    { action: "a/after", ref: "v2" },
+  ]);
+});
+
 test("a uses value the reader cannot decode is an error, not a skipped caller", () => {
+  assert.throws(() => usesReferences(workflow("      - uses:", "          a/b@main")), /uses has no value on its line/);
+  assert.throws(() => usesReferences(workflow("      - { uses: a/b@main,", "          name: x")), /a quoted scalar or flow collection is not closed: \{ uses: a\/b@main,/);
   assert.throws(() => usesReferences(workflow("      - uses: 'a/b@x' junk")), /uses has an unterminated quoted scalar/);
   assert.throws(() => usesReferences(workflow("      - uses: \"a/b@\\q\"")), /uses has a double-quoted scalar the reader cannot decode/);
   assert.throws(() => usesReferences(workflow("      - { uses: 'a/b@x' junk }")), /uses has text after its quoted scalar/);
