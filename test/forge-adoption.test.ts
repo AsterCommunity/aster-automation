@@ -11,7 +11,7 @@ import {
   MAX_ISSUE_BODY,
   adoptionMarker,
   batchEntries,
-  clippyDelta,
+  clippyDeltas,
   crateUpdates,
   decodeReleasePlan,
   parseChangelog,
@@ -352,14 +352,33 @@ test("relevance compares every locked registry copy with the published version",
 
 test("the clippy delta is the entries the update newly reaches", () => {
   const { outdated: updates } = crateUpdates(outdated, release().crates);
-  const delta = defined(clippyDelta(contract, updates));
-  assert.deepEqual([delta.from, delta.to], ["0.1.0-alpha.5", "0.1.0-alpha.6"]);
+  const [delta, ...others] = clippyDeltas(contract, updates);
+  assert.deepEqual(others, []);
+  assert.deepEqual([defined(delta).from, defined(delta).to], ["0.1.0-alpha.5", "0.1.0-alpha.6"]);
   // alpha.5 is already required and alpha.7 is not reached yet.
-  assert.deepEqual(delta.entries.map((entry) => entry.path), ["sea_orm::TransactionTrait::begin"]);
-  assert.equal(clippyDelta(contract, crateUpdates(lock({ aster_forge_audit: "0.1.0-alpha.5" }), release().crates).outdated), undefined);
-  assert.equal(clippyDelta(contract, crateUpdates(lock({ aster_forge_db: "0.1.0-alpha.5.1" }), [{ name: "aster_forge_db", version: "0.1.0-alpha.6" }]).outdated)?.entries.length, 1);
+  assert.deepEqual(defined(delta).entries.map((entry) => entry.path), ["sea_orm::TransactionTrait::begin"]);
+  assert.deepEqual(clippyDeltas(contract, crateUpdates(lock({ aster_forge_audit: "0.1.0-alpha.5" }), release().crates).outdated), []);
+  assert.equal(clippyDeltas(contract, crateUpdates(lock({ aster_forge_db: "0.1.0-alpha.5.1" }), [{ name: "aster_forge_db", version: "0.1.0-alpha.6" }]).outdated)[0]?.entries.length, 1);
   const noNew = crateUpdates(lock({ aster_forge_db: "0.1.0-alpha.4" }), [{ name: "aster_forge_db", version: "0.1.0-alpha.5" }]).outdated;
-  assert.deepEqual(defined(clippyDelta(contract, noNew)).entries.map((entry) => entry.path), ["sea_orm::DbErr::sql_err"]);
+  assert.deepEqual(defined(clippyDeltas(contract, noNew)[0]).entries.map((entry) => entry.path), ["sea_orm::DbErr::sql_err"]);
+});
+
+test("each gate crate gets its own clippy delta from its own update", () => {
+  const mixed = validateClippyContract({
+    ...contract,
+    entries: [...contract.entries, { path: "sea_orm_migration::MigratorTrait::up", reason: "use run_product_migrations", since: "0.1.0-beta.1", crate: "aster_forge_db_migration" }],
+  });
+  const updates = crateUpdates(
+    lock({ aster_forge_db: "0.1.0-alpha.5", aster_forge_db_migration: "0.1.0-alpha.4" }),
+    [{ name: "aster_forge_db", version: "0.1.0-alpha.6" }, { name: "aster_forge_db_migration", version: "0.1.0-beta.1" }],
+  ).outdated;
+  assert.deepEqual(clippyDeltas(mixed, updates).map((delta) => [delta.crate, delta.from, delta.to, delta.entries.map((entry) => entry.path)]), [
+    ["aster_forge_db", "0.1.0-alpha.5", "0.1.0-alpha.6", ["sea_orm::TransactionTrait::begin"]],
+    ["aster_forge_db_migration", "0.1.0-alpha.4", "0.1.0-beta.1", ["sea_orm_migration::MigratorTrait::up"]],
+  ]);
+  // The migration crate's update alone reaches no aster_forge_db entry.
+  const migrationOnly = crateUpdates(lock({ aster_forge_db: "0.1.0-alpha.5", aster_forge_db_migration: "0.1.0-alpha.4" }), [{ name: "aster_forge_db_migration", version: "0.1.0-beta.1" }]).outdated;
+  assert.deepEqual(clippyDeltas(mixed, migrationOnly).map((delta) => delta.crate), ["aster_forge_db_migration"]);
 });
 
 test("a subscriber gets one issue with the crates, command, impact entries, clippy delta and changelog", async () => {
@@ -551,7 +570,7 @@ test("a crate locked in several copies is updated by version spec", () => {
     repository: DRIVE,
     branch: "master",
     outdated: crateUpdates(twoCopies, release().crates).outdated,
-    clippy: undefined,
+    clippy: [],
     earlier: [],
     serverUrl: "https://github.com",
   });
@@ -583,7 +602,7 @@ test("a body too long for GitHub links the changelog instead of quoting it", () 
     repository: DRIVE,
     branch: "master",
     outdated: crateUpdates(outdated, release().crates).outdated,
-    clippy: undefined,
+    clippy: [],
     earlier: [],
     serverUrl: "https://github.com",
   };

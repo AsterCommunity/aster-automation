@@ -287,8 +287,9 @@ export function crateUpdates(lock: string, crates: readonly PlannedCrate[]): { l
   return { locked, outdated };
 }
 
-/** Clippy contract entries an update starts to require. */
+/** Clippy contract entries an update of one gate crate starts to require. */
 export interface ClippyDelta {
+  /** The gate crate. */
   crate: string;
   /** The oldest locked version, which the contract currently follows. */
   from: string;
@@ -297,18 +298,22 @@ export interface ClippyDelta {
 }
 
 /**
- * The contract entries whose `since` the update reaches: required at the
- * published version of the contract's crate and not at the oldest locked one.
+ * Per gate crate the update touches, the contract entries whose `since` it
+ * reaches: gated on that crate, required at its published version and not at
+ * its oldest locked one.
  *
- * @returns Undefined when the update does not touch the contract's crate or
- *   adds no entry.
+ * @returns One delta per gate crate that gains entries, in the order the
+ *   contract names the crates; empty when none does.
  */
-export function clippyDelta(contract: ClippyContract, outdated: readonly LockedCrate[]): ClippyDelta | undefined {
-  const update = outdated.find((crate) => crate.name === contract.crate);
-  const from = update?.locked[0];
-  if (!update || from === undefined) return undefined;
-  const entries = contract.entries.filter((entry) => compareVersions(entry.since, update.version) <= 0 && compareVersions(entry.since, from) > 0);
-  return entries.length > 0 ? { crate: contract.crate, from, to: update.version, entries } : undefined;
+export function clippyDeltas(contract: ClippyContract, outdated: readonly LockedCrate[]): ClippyDelta[] {
+  const crates = [...new Set([contract.crate, ...contract.entries.map((entry) => entry.crate)])];
+  return crates.flatMap((crate) => {
+    const update = outdated.find((locked) => locked.name === crate);
+    const from = update?.locked[0];
+    if (!update || from === undefined) return [];
+    const entries = contract.entries.filter((entry) => entry.crate === crate && compareVersions(entry.since, update.version) <= 0 && compareVersions(entry.since, from) > 0);
+    return entries.length > 0 ? [{ crate, from, to: update.version, entries }] : [];
+  });
 }
 
 /**
@@ -351,7 +356,8 @@ export interface AdoptionContent {
   /** Its default branch, whose Cargo.lock was read. */
   branch: string;
   outdated: LockedCrate[];
-  clippy: ClippyDelta | undefined;
+  /** Clippy contract entries the update starts to require, per gate crate. */
+  clippy: ClippyDelta[];
   /** Older adoption issues of this repository that are still open. */
   earlier: number[];
   /** Server URL for links, normally `GITHUB_SERVER_URL`. */
@@ -420,13 +426,17 @@ function renderBody(content: AdoptionContent, detail: ChangelogDetail): string {
       ? ["No changelog entry of this release is marked breaking or behavior-changing."]
       : detail === "none" ? [omitted] : entryList(impact, release.repository)),
     "",
-    ...(clippy
+    ...(clippy.length > 0
       ? [
         "## Clippy contract",
         "",
-        `\`${clippy.crate}\` ${clippy.to} reaches these \`disallowed-methods\` entries (not required at ${clippy.from}). The clippy contract sync pull request requires them once \`Cargo.lock\` is updated; move the calls to the named replacement or keep them with \`#[expect(clippy::disallowed_methods, reason = "...")]\`.`,
-        "",
-        ...clippy.entries.map((entry) => `- \`${entry.path}\` — ${entry.reason}`),
+        ...clippy.flatMap((delta) => [
+          `\`${delta.crate}\` ${delta.to} reaches these \`disallowed-methods\` entries (not required at ${delta.from}):`,
+          "",
+          ...delta.entries.map((entry) => `- \`${entry.path}\` — ${entry.reason}`),
+          "",
+        ]),
+        "The clippy contract sync pull request requires them once `Cargo.lock` is updated; move the calls to the named replacement or keep them with `#[expect(clippy::disallowed_methods, reason = \"...\")]`.",
         "",
       ]
       : []),
@@ -594,7 +604,7 @@ async function adoptInRepository(repository: string, client: AdoptionClient, opt
     .filter((entry) => entry.issue.state === "open" && release.precedes(entry.revision))
     .map((entry) => entry.issue.number)
     .sort((left, right) => left - right);
-  const rendered = renderAdoptionIssue({ release, repository, branch, outdated, clippy: clippyDelta(contract, outdated), earlier, serverUrl });
+  const rendered = renderAdoptionIssue({ release, repository, branch, outdated, clippy: clippyDeltas(contract, outdated), earlier, serverUrl });
   const preview = dryRun ? { preview: rendered } : {};
 
   let issue: number | undefined;

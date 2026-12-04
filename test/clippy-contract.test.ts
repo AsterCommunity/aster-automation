@@ -9,6 +9,7 @@ import {
   BEGIN_MARKER,
   END_MARKER,
   compareVersions,
+  contractGates,
   loadClippyContract,
   lockedVersions,
   planClippyContract,
@@ -71,10 +72,79 @@ test("versions follow semantic precedence including pre-releases", () => {
 test("the contract follows the oldest locked copy of the crate", () => {
   assert.deepEqual(lockedVersions(readLockfile(lock("0.1.0-alpha.7", "0.1.0-alpha.5")).get("aster_forge_db") ?? []), ["0.1.0-alpha.5", "0.1.0-alpha.7"]);
   assert.equal(readLockfile(lock()).get("aster_forge_db"), undefined);
-  assert.deepEqual(requiredEntries(contract, undefined), []);
-  assert.deepEqual(requiredEntries(contract, "0.1.0-alpha.5"), []);
-  assert.deepEqual(requiredEntries(contract, "0.1.0-alpha.6").map((entry) => entry.path), ["sea_orm::TransactionTrait::begin"]);
-  assert.equal(requiredEntries(contract, "0.1.0").length, 2);
+  const required = (...versions: string[]) => requiredEntries(contract, contractGates(contract, readLockfile(lock(...versions)))).map((entry) => entry.path);
+  assert.deepEqual(required(), []);
+  assert.deepEqual(required("0.1.0-alpha.5"), []);
+  assert.deepEqual(required("0.1.0-alpha.6"), ["sea_orm::TransactionTrait::begin"]);
+  assert.deepEqual(required("0.1.0-alpha.7", "0.1.0-alpha.6"), ["sea_orm::TransactionTrait::begin"]);
+  assert.equal(required("0.1.0").length, 2);
+});
+
+// A contract whose last two entries are gated on another crate, as the
+// MigratorTrait entries are gated on aster_forge_db_migration.
+const mixed = validateClippyContract({
+  version: 1,
+  crate: "aster_forge_db",
+  entries: [
+    { path: "sea_orm::TransactionTrait::begin", reason: "use with_transaction", since: "0.1.0-alpha.6" },
+    { path: "sea_orm_migration::MigratorTrait::up", reason: "use run_product_migrations", since: "0.1.0-beta.1", crate: "aster_forge_db_migration" },
+    { path: "sea_orm_migration::MigratorTrait::down", reason: "use run_product_migrations", since: "0.1.0-beta.2", crate: "aster_forge_db_migration" },
+  ],
+});
+
+function mixedLock(packages: Record<string, string>): string {
+  return Object.entries(packages).map(([name, version]) => `[[package]]\nname = "${name}"\nversion = "${version}"${version === "local" ? "" : `\nsource = "registry+https://github.com/rust-lang/crates.io-index"`}\n`)
+    .join("\n").replaceAll('version = "local"', 'version = "0.1.0-alpha.1"');
+}
+
+test("an entry without a crate keeps the top-level crate, and one with a crate is gated on it", () => {
+  assert.deepEqual(mixed.entries.map((entry) => entry.crate), ["aster_forge_db", "aster_forge_db_migration", "aster_forge_db_migration"]);
+  assert.throws(() => validateClippyContract({ ...mixed, entries: [{ ...item(mixed.entries, 1), crate: "Not A Crate" }] }), /entries\[0\]\.crate must be a crate name/);
+  const required = (packages: Record<string, string>) => {
+    const gates = contractGates(mixed, readLockfile(mixedLock(packages)));
+    return { gates: gates.map((gate) => [gate.crate, gate.version]), paths: requiredEntries(mixed, gates).map((entry) => entry.path) };
+  };
+  // The gate crate is missing from the lockfile: its entries are inactive.
+  assert.deepEqual(required({ aster_forge_db: "0.1.0-beta.1" }), {
+    gates: [["aster_forge_db", "0.1.0-beta.1"], ["aster_forge_db_migration", undefined]],
+    paths: ["sea_orm::TransactionTrait::begin"],
+  });
+  // Below since, with a prerelease that sorts below beta.1 (alpha.4 < beta.1).
+  assert.deepEqual(required({ aster_forge_db: "0.1.0-alpha.6", aster_forge_db_migration: "0.1.0-alpha.4" }).paths, ["sea_orm::TransactionTrait::begin"]);
+  // At since, and above since.
+  assert.deepEqual(required({ aster_forge_db: "0.1.0-alpha.6", aster_forge_db_migration: "0.1.0-beta.1" }).paths, ["sea_orm::TransactionTrait::begin", "sea_orm_migration::MigratorTrait::up"]);
+  assert.deepEqual(required({ aster_forge_db_migration: "0.1.0" }).paths, ["sea_orm_migration::MigratorTrait::up", "sea_orm_migration::MigratorTrait::down"]);
+  // Each entry follows its own crate: the migration crate's version never
+  // gates an aster_forge_db entry, nor the other way round.
+  assert.deepEqual(required({ aster_forge_db: "0.1.0-alpha.5", aster_forge_db_migration: "0.1.0-beta.2" }).paths, ["sea_orm_migration::MigratorTrait::up", "sea_orm_migration::MigratorTrait::down"]);
+  assert.deepEqual(required({ aster_forge_db: "0.1.0", aster_forge_db_migration: "0.1.0-alpha.4" }).paths, ["sea_orm::TransactionTrait::begin"]);
+  // A workspace member of a gate crate requires that crate's entries only.
+  assert.deepEqual(required({ aster_forge_db: "0.1.0-alpha.5", aster_forge_db_migration: "local" }), {
+    gates: [["aster_forge_db", "0.1.0-alpha.5"], ["aster_forge_db_migration", "local"]],
+    paths: ["sea_orm_migration::MigratorTrait::up", "sea_orm_migration::MigratorTrait::down"],
+  });
+});
+
+test("validation and sync report every gate crate", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aster-automation-clippy-"));
+  try {
+    await writeFile(join(root, "Cargo.lock"), mixedLock({ aster_forge_db: "0.1.0-alpha.6", aster_forge_db_migration: "0.1.0-beta.1" }));
+    await assert.rejects(
+      validateClippyContractFile({ workspace: root, contract: mixed }),
+      /out of sync \(aster_forge_db 0\.1\.0-alpha\.6, aster_forge_db_migration 0\.1\.0-beta\.1, 2 required entries\)/,
+    );
+    const plan = await planClippyContract({ workspace: root, contract: mixed });
+    await writeFile(join(root, "clippy.toml"), defined(plan.content));
+    assert.match(defined(plan.content), /sea_orm_migration::MigratorTrait::up", reason = "use run_product_migrations"/);
+    assert.doesNotMatch(defined(plan.content), /MigratorTrait::down/);
+    assert.deepEqual(await validateClippyContractFile({ workspace: root, contract: mixed }), {
+      outcome: "validated_clippy_contract",
+      gates: [{ crate: "aster_forge_db", version: "0.1.0-alpha.6" }, { crate: "aster_forge_db_migration", version: "0.1.0-beta.1" }],
+      required: 2,
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("the crate's own workspace requires every entry regardless of its lagging locked version", async () => {
@@ -84,7 +154,7 @@ test("the crate's own workspace requires every entry regardless of its lagging l
     await assert.rejects(validateClippyContractFile({ workspace: root, contract }), /aster_forge_db workspace member, 2 required entries/);
     const content = await sync(root);
     assert.match(content, /sea_orm::DbErr::sql_err/);
-    assert.equal((await validateClippyContractFile({ workspace: root, contract })).version, "local");
+    assert.deepEqual((await validateClippyContractFile({ workspace: root, contract })).gates, [{ crate: "aster_forge_db", version: "local" }]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -93,10 +163,10 @@ test("the crate's own workspace requires every entry regardless of its lagging l
 test("a repository on a release without replacements needs no clippy.toml", async () => {
   await withWorkspace({ lockVersions: ["0.1.0-alpha.5"] }, async (root) => {
     const result = await validateClippyContractFile({ workspace: root, contract });
-    assert.deepEqual(result, { outcome: "validated_clippy_contract", crate: "aster_forge_db", version: "0.1.0-alpha.5", required: 0 });
+    assert.deepEqual(result, { outcome: "validated_clippy_contract", gates: [{ crate: "aster_forge_db", version: "0.1.0-alpha.5" }], required: 0 });
   });
   await withWorkspace({}, async (root) => {
-    assert.equal((await validateClippyContractFile({ workspace: root, contract })).version, null);
+    assert.deepEqual((await validateClippyContractFile({ workspace: root, contract })).gates, [{ crate: "aster_forge_db", version: null }]);
   });
 });
 
@@ -245,6 +315,18 @@ test("the shipped contract is valid and sorted by introduction", async () => {
   const shipped = await loadClippyContract();
   assert.equal(shipped.crate, "aster_forge_db");
   assert.ok(shipped.entries.length > 0);
+  // Within each gate crate, entries are listed by introduction.
+  for (const crate of new Set(shipped.entries.map((entry) => entry.crate))) {
+    const since = shipped.entries.filter((entry) => entry.crate === crate).map((entry) => entry.since);
+    assert.deepEqual(since, [...since].sort(compareVersions), crate);
+  }
+  const migrator = shipped.entries.filter((entry) => entry.path.startsWith("sea_orm_migration::MigratorTrait::"));
+  assert.deepEqual(migrator.map((entry) => entry.path.split("::").at(-1)), ["up", "down", "fresh", "refresh", "reset"]);
+  for (const entry of migrator) {
+    assert.equal(entry.crate, "aster_forge_db_migration");
+    assert.equal(entry.since, "0.1.0-beta.1");
+    assert.match(entry.reason, /aster_forge_db_migration::run_product_migrations/);
+  }
   assert.throws(() => validateClippyContract({ ...shipped, entries: [...shipped.entries, item(shipped.entries, 0)] }), /twice/);
   assert.throws(() => validateClippyContract({ ...shipped, entries: [{ path: "begin", reason: "x", since: "0.1.0" }] }), /not a Rust path/);
 });

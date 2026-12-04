@@ -14,6 +14,10 @@
  * `pull_request` / `pull_request_target` subtrees are interpreted; anything
  * else in them that the reader cannot interpret is reported as an error
  * rather than guessed, so an unreadable trigger never passes validation.
+ *
+ * The same reader also lists the `uses:` references of a workflow, so the
+ * shared automation pin is checked against actual `uses:` keys rather than
+ * comments or text that merely contains `uses:`.
  */
 
 /** The `paths` value a rule uses for a workflow without a paths filter. */
@@ -67,11 +71,11 @@ function opensQuote(text: string, index: number): boolean {
 }
 
 // Advances the quote state over `text[index]`: a single-quoted scalar ends at
-// a `'` (an escaped `''` closes and reopens it), a double-quoted one at an
-// unescaped `"`.
+// a `'` that is not an escaped `''`, a double-quoted one at an unescaped `"`.
 function nextQuote(text: string, index: number, quote: string | undefined): { quote: string | undefined; skip: number } {
   const char = text[index];
   if (quote === '"' && char === "\\") return { quote, skip: 1 };
+  if (quote === "'" && char === "'" && text[index + 1] === "'") return { quote, skip: 1 };
   if (quote) return { quote: char === quote ? undefined : quote, skip: 0 };
   return { quote: opensQuote(text, index) ? char : undefined, skip: 0 };
 }
@@ -79,7 +83,13 @@ function nextQuote(text: string, index: number, quote: string | undefined): { qu
 // Removes a `#` comment that starts the line or follows whitespace outside
 // quotes; `#` inside a scalar (`a#b`, `'#'`) is content.
 function stripComment(line: string): string {
-  let quote: string | undefined;
+  return stripCommentFrom(line, undefined).text;
+}
+
+// `stripComment` for a line that starts inside the quoted scalar `quote` of
+// an earlier line; also returns the quote still open at the end of the line.
+function stripCommentFrom(line: string, initial: string | undefined): { text: string; quote: string | undefined } {
+  let quote = initial;
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
     const inside = quote !== undefined;
@@ -89,10 +99,10 @@ function stripComment(line: string): string {
     if (inside || quote) {
       continue;
     } else if (char === "#" && (index === 0 || /\s/.test(line[index - 1] ?? ""))) {
-      return line.slice(0, index);
+      return { text: line.slice(0, index), quote: undefined };
     }
   }
-  return line;
+  return { text: line, quote };
 }
 
 function logicalLines(source: string): Line[] {
@@ -356,4 +366,145 @@ export function pullRequestPaths(source: string): PullRequestPaths {
     if (result.kind === "filtered") paths.push(...result.paths.filter((path) => !paths.includes(path)));
   }
   return { kind: "filtered", paths };
+}
+
+/** A `uses:` reference `action@ref` of a workflow step or reusable workflow. */
+export interface UsesReference {
+  /** Everything before the first `@`, such as `actions/checkout`. */
+  action: string;
+  /** Everything after the first `@`, such as `v6` or a commit SHA. */
+  ref: string;
+}
+
+// A quoted scalar token, or a plain one up to the `,` / `}` / `]` that ends a
+// flow collection entry.
+const FLOW_SCALAR = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,{}[\]]*)/;
+// A flow mapping key followed by `:`, and the spellings of the key `uses`.
+const FLOW_KEY = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"',{}[\]:][^,{}[\]:]*?)\s*:(?=\s|"|'|$)/;
+const USES_KEYS = ["uses", "'uses'", '"uses"'];
+
+// The scalar a key `uses` is mapped to: unquoted with the same rules as every
+// other scalar this reader decodes (`\/` in a double-quoted scalar is `/`,
+// `''` in a single-quoted one is `'`, and a quote inside a plain scalar is
+// content), or a reader error rather than a skipped caller.
+function usesReference(text: string, references: UsesReference[]): void {
+  if (isNull(text)) return;
+  const value = unquote(text, "uses");
+  const at = value.indexOf("@");
+  // `./local` actions and `docker://` images without a tag carry no ref.
+  if (at > 0) references.push({ action: value.slice(0, at), ref: value.slice(at + 1) });
+}
+
+// Reads the `uses` entries of the flow collections in `text`, which starts a
+// flow collection (`{` or `[`) and ends with the line. Quoted scalars are
+// skipped whole, so `{uses: …}` inside a string is content.
+function flowUses(text: string, references: UsesReference[]): void {
+  let quote: string | undefined;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const inside = quote !== undefined;
+    const step = nextQuote(text, index, quote);
+    quote = step.quote;
+    index += step.skip;
+    if (inside || quote || (char !== "{" && char !== ",")) continue;
+    const rest = text.slice(index + 1).trimStart();
+    const key = FLOW_KEY.exec(rest);
+    if (!key || !USES_KEYS.includes(key[0].slice(0, -1).trim())) continue;
+    const value = rest.slice(key[0].length).trimStart();
+    const scalar = FLOW_SCALAR.exec(value)?.[0] ?? "";
+    // A quoted scalar followed by more text is invalid YAML.
+    if (!/^\s*(?:[,}\]]|$)/.test(value.slice(scalar.length))) throw new Error(`uses has text after its quoted scalar: ${value}`);
+    usesReference(scalar.trim(), references);
+  }
+}
+
+// The quote still open at the end of `text`, and how many flow collections
+// are. Only a value that starts with a quote or a flow collection can
+// continue on the next line; elsewhere a quote is plain scalar content.
+function openScalar(text: string): { quote: string | undefined; open: boolean } {
+  if (!/^["'{[]/.test(text)) return { quote: undefined, open: false };
+  let quote: string | undefined;
+  let depth = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const inside = quote !== undefined;
+    const step = nextQuote(text, index, quote);
+    quote = step.quote;
+    index += step.skip;
+    if (inside || quote) continue;
+    if (char === "{" || char === "[") depth += 1;
+    else if (char === "}" || char === "]") depth -= 1;
+  }
+  return { quote, open: quote !== undefined || depth > 0 };
+}
+
+// A value read so far: the `uses` scalar, a flow collection, or a quoted
+// scalar of another key, which is content.
+type Value = { kind: "uses" | "flow" | "content"; text: string };
+
+function readValue(value: Value, references: UsesReference[]): void {
+  if (value.kind === "uses") usesReference(value.text, references);
+  else if (value.kind === "flow") flowUses(value.text, references);
+}
+
+/**
+ * Lists the `uses` references of a workflow file with their quotes removed.
+ *
+ * Only `uses` keys count: of a block mapping (`uses: …`, `- uses: …`,
+ * `'uses': …`) or of a flow mapping (`- { uses: … }`), also when the flow
+ * mapping spans lines. Comments, quoted strings (also across lines) and block
+ * scalars such as a `run: |` script are content, so text that merely contains
+ * `uses:` is not a reference. References without `@`, such as a local
+ * `./.github/actions/x`, are skipped.
+ *
+ * @param source - Workflow file contents.
+ * @returns The references in file order.
+ * @throws Error when a `uses` value is missing from its line, unterminated or
+ *   a scalar the reader cannot decode, so an unreadable caller is never
+ *   skipped.
+ */
+export function usesReferences(source: string): UsesReference[] {
+  const references: UsesReference[] = [];
+  // Lines indented deeper than the key that opened a block scalar belong to
+  // that scalar.
+  let blockScalarKey: number | undefined;
+  // A quoted scalar or flow collection that continues on the next line, and
+  // the quote open at the end of the lines read so far.
+  let pending: (Value & { quote: string | undefined }) | undefined;
+  for (const raw of source.split(/\r?\n/)) {
+    if (pending) {
+      const line = stripCommentFrom(raw, pending.quote);
+      pending.text += `\n${line.text}`;
+      const state = openScalar(pending.text);
+      pending.quote = state.quote;
+      if (!state.open) {
+        readValue(pending, references);
+        pending = undefined;
+      }
+      continue;
+    }
+    const text = stripComment(raw).trimEnd();
+    if (text.trim() === "") continue;
+    const indent = /^ */.exec(text)?.[0].length ?? 0;
+    if (blockScalarKey !== undefined && (indent > blockScalarKey || text[indent] === "\t")) continue;
+    blockScalarKey = undefined;
+    const content = text.trimStart();
+    // Sequence markers (`- `, `- - `) precede the node of the line.
+    const marker = /^(?:-(?:\s+|$))*/.exec(content)?.[0] ?? "";
+    const node = content.slice(marker.length);
+    // `{ uses: … }` is a flow mapping, not a block entry with the key `{ uses`.
+    const entry = /^[{[]/.test(node) ? undefined : parseEntry(node);
+    const value = entry ? entry.value : node;
+    if (entry?.key === "uses" && isNull(value)) throw new Error("uses has no value on its line");
+    if (entry?.key !== "uses" && /^[|>]/.test(value)) {
+      blockScalarKey = indent + marker.length;
+      continue;
+    }
+    const read: Value = { kind: entry?.key === "uses" ? "uses" : /^[{[]/.test(value) ? "flow" : "content", text: value };
+    const state = openScalar(value);
+    if (state.open) pending = { ...read, quote: state.quote };
+    else readValue(read, references);
+  }
+  if (pending) throw new Error(`a quoted scalar or flow collection is not closed: ${pending.text.split("\n")[0] ?? ""}`);
+  return references;
 }

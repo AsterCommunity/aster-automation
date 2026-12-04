@@ -12,7 +12,7 @@
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { planClippyContract, validateClippyContractFile } from "../src/clippy-contract.ts";
+import { planClippyContract, reportedGates, validateClippyContractFile } from "../src/clippy-contract.ts";
 
 const [command, repository, path = "clippy.toml"] = process.argv.slice(2);
 if ((command !== "check" && command !== "sync") || !repository) {
@@ -28,8 +28,7 @@ if (command === "check") {
   if (!plan.inSync) await writeFile(join(workspace, path), plan.content ?? "");
   process.stdout.write(`${JSON.stringify({
     outcome: plan.inSync ? "clippy_contract_unchanged" : "clippy_contract_synced",
-    crate: plan.crate,
-    version: plan.contractVersion ?? null,
+    gates: reportedGates(plan.gates),
     required: plan.required,
   })}\n`);
 }

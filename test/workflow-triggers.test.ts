@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { pullRequestPaths, workflowName } from "../src/workflow-triggers.ts";
+import { pullRequestPaths, usesReferences, workflowName } from "../src/workflow-triggers.ts";
 
 // Joins lines into a workflow file.
 function workflow(...lines: string[]): string {
@@ -157,4 +157,71 @@ test("workflow names are unquoted and comments removed", () => {
   assert.equal(workflowName(workflow("name: 'Docs: check'")), "Docs: check");
   assert.equal(workflowName(workflow("name: \"E2E\"")), "E2E");
   assert.equal(workflowName(workflow("jobs:", "  build:", "    name: Build")), undefined);
+});
+
+test("uses references are read from uses keys with their quotes removed", () => {
+  const source = workflow(
+    "# uses: 'a/commented@main'",
+    "jobs:",
+    "  call:",
+    "    uses: \"a/reusable/.github/workflows/w.yml@v1\" # v1.2.0",
+    "  build:",
+    "    steps:",
+    "      - uses: 'a/quoted@v2'",
+    "      - uses: a/plain@v0.1'backup",
+    "      - uses: 'it''s/escaped@v3'",
+    "      - uses: \"a\\/escaped@v4\"",
+    "      - 'uses': a/quoted-key@v5",
+    "      - \"uses\": a/double-quoted-key@v6",
+    "      - uses: ./.github/actions/local",
+    "      - run: echo uses: a/text@main",
+    "      - run: 'echo \"{uses: a/in-string@main}\"'",
+    "      - run: |",
+    "          uses: a/block-scalar@main",
+    "          - uses: a/block-scalar-item@main",
+    "        uses: a/after-block@v7",
+    "      - { uses: 'a/flow@v8', with: { x: 1 } }",
+    "    more: [{uses: a/flow-plain@v9}, {'uses': a/flow-quoted-key@v10}]",
+  );
+  assert.deepEqual(usesReferences(source), [
+    { action: "a/reusable/.github/workflows/w.yml", ref: "v1" },
+    { action: "a/quoted", ref: "v2" },
+    { action: "a/plain", ref: "v0.1'backup" },
+    { action: "it's/escaped", ref: "v3" },
+    { action: "a/escaped", ref: "v4" },
+    { action: "a/quoted-key", ref: "v5" },
+    { action: "a/double-quoted-key", ref: "v6" },
+    { action: "a/after-block", ref: "v7" },
+    { action: "a/flow", ref: "v8" },
+    { action: "a/flow-plain", ref: "v9" },
+    { action: "a/flow-quoted-key", ref: "v10" },
+  ]);
+});
+
+test("uses references follow quoted scalars and flow mappings across lines", () => {
+  const source = workflow(
+    "jobs:",
+    "  build:",
+    "    steps:",
+    "      - run: 'echo",
+    "          uses: a/in-string@main # not a comment",
+    "          it''s done'",
+    "      - { name: Automation, # a comment",
+    "          uses: a/flow-across-lines@v1 }",
+    "      - run: \"echo [x\"",
+    "      - run: 'it''s {x'",
+    "      - uses: a/after@v2",
+  );
+  assert.deepEqual(usesReferences(source), [
+    { action: "a/flow-across-lines", ref: "v1" },
+    { action: "a/after", ref: "v2" },
+  ]);
+});
+
+test("a uses value the reader cannot decode is an error, not a skipped caller", () => {
+  assert.throws(() => usesReferences(workflow("      - uses:", "          a/b@main")), /uses has no value on its line/);
+  assert.throws(() => usesReferences(workflow("      - { uses: a/b@main,", "          name: x")), /a quoted scalar or flow collection is not closed: \{ uses: a\/b@main,/);
+  assert.throws(() => usesReferences(workflow("      - uses: 'a/b@x' junk")), /uses has an unterminated quoted scalar/);
+  assert.throws(() => usesReferences(workflow("      - uses: \"a/b@\\q\"")), /uses has a double-quoted scalar the reader cannot decode/);
+  assert.throws(() => usesReferences(workflow("      - { uses: 'a/b@x' junk }")), /uses has text after its quoted scalar/);
 });

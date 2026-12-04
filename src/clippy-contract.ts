@@ -2,9 +2,10 @@
  * Shared clippy `disallowed-methods` contract.
  *
  * The canonical list lives in `contracts/clippy-disallowed-methods.json`. Each
- * entry names the release of the guarded crate (`aster_forge_db`) that ships
- * its replacement, so a repository is only required to lint entry points it
- * can already replace. The entries are kept in a marked block inside the
+ * entry names its gate crate (the top-level `crate`, `aster_forge_db`, unless
+ * the entry sets its own) and the release of that crate that ships its
+ * replacement, so a repository is only required to lint entry points it can
+ * already replace. The entries are kept in a marked block inside the
  * repository's `clippy.toml` `disallowed-methods` array; repository-owned
  * entries live in the same array outside the block and are never touched.
  *
@@ -15,7 +16,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { isTomlTable, parseToml, type TomlTable } from "./cargo-manifest.ts";
-import { field, isUnknownArray } from "./decode.ts";
+import { field, isUnknownArray, optionalField } from "./decode.ts";
 
 /**
  * First line of the managed block. Consuming repositories carry this exact
@@ -49,23 +50,31 @@ function nonEmptyString(value: unknown, path: string): string {
   return value;
 }
 
-function contractEntry(value: unknown, path: string) {
+function crateName(value: unknown, path: string): string {
+  if (typeof value !== "string" || !/^[a-z0-9_-]+$/.test(value)) throw new Error(`${path} must be a crate name`);
+  return value;
+}
+
+// An entry with its gate crate resolved: its own `crate`, else `fallback`.
+function contractEntry(value: unknown, path: string, fallback: string) {
   // Fully qualified Rust path of the disallowed method.
   field(value, "path", `${path}.path`, nonEmptyString);
   // Why it is disallowed and which AsterForge primitive replaces it.
   field(value, "reason", `${path}.reason`, nonEmptyString);
-  // First guarded-crate release that ships the replacement.
+  // First release of the gate crate that ships the replacement.
   field(value, "since", `${path}.since`, nonEmptyString);
+  // The gate crate, when it is not the contract's top-level crate.
+  optionalField(value, "crate", `${path}.crate`, crateName);
   if (!/^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+$/.test(value.path)) throw new Error(`${path}.path is not a Rust path`);
   parseVersion(value.since);
-  return value;
+  return { path: value.path, reason: value.reason, since: value.since, crate: value.crate ?? fallback };
 }
 
 /**
  * Validates a clippy contract.
  *
  * @param contract - Parsed JSON.
- * @returns The same object, typed as {@link ClippyContract}.
+ * @returns The contract, with every entry's gate `crate` resolved.
  * @throws Error naming the first invalid field, an invalid `since` version or
  *   a path listed twice.
  */
@@ -74,29 +83,28 @@ export function validateClippyContract(contract: unknown) {
     if (value !== 1) throw new Error("clippy contract version must be 1");
     return value;
   });
-  field(contract, "crate", "crate", (value: unknown): string => {
-    if (typeof value !== "string" || !/^[a-z0-9_-]+$/.test(value)) throw new Error("clippy contract crate must be a crate name");
+  field(contract, "crate", "crate", (value: unknown): string => crateName(value, "clippy contract crate"));
+  field(contract, "entries", "entries", (value: unknown): unknown[] => {
+    if (!isUnknownArray(value)) throw new Error("clippy contract entries must be an array");
     return value;
   });
   // Each entry, including its duplicate check, is validated before the next,
   // so the first invalid entry is the one reported.
   const paths = new Set<string>();
-  field(contract, "entries", "entries", (value: unknown) => {
-    if (!isUnknownArray(value)) throw new Error("clippy contract entries must be an array");
-    return value.map((item, index) => {
-      const entry = contractEntry(item, `clippy contract entries[${index}]`);
-      if (paths.has(entry.path)) throw new Error(`clippy contract lists ${entry.path} twice`);
-      paths.add(entry.path);
-      return entry;
-    });
+  const entries = contract.entries.map((item, index) => {
+    const entry = contractEntry(item, `clippy contract entries[${index}]`, contract.crate);
+    if (paths.has(entry.path)) throw new Error(`clippy contract lists ${entry.path} twice`);
+    paths.add(entry.path);
+    return entry;
   });
-  return contract;
+  return { version: contract.version, crate: contract.crate, entries };
 }
 
 /**
- * The shared clippy contract: the guarded `crate` and its disallowed-method
- * `entries`, each with the `path`, the `reason` shown by clippy and the
- * `since` release of the crate that ships the replacement.
+ * The shared clippy contract: the default gate `crate` and its
+ * disallowed-method `entries`, each with the `path`, the `reason` shown by
+ * clippy, its gate `crate` and the `since` release of that crate that ships
+ * the replacement.
  */
 export type ClippyContract = ReturnType<typeof validateClippyContract>;
 
@@ -227,18 +235,63 @@ export function lockedVersions(copies: readonly LockedPackage[]): string[] {
     .sort(compareVersions);
 }
 
+/** How a repository locks one gate crate of the contract. */
+export interface ClippyGate {
+  crate: string;
+  /** Registry versions of the crate in Cargo.lock, ascending. */
+  lockedVersions: string[];
+  /**
+   * The version its entries follow: the oldest registry version, `local` for
+   * the crate's own workspace (every entry applies), or undefined when the
+   * crate is not in Cargo.lock (no entry applies).
+   */
+  version: string | undefined;
+}
+
 /**
- * The entries a repository must carry.
+ * The gate crates of the contract, the top-level `crate` first and then in
+ * the order entries name them, each with how `packages` locks it.
+ *
+ * @param packages - The packages of the repository's Cargo.lock, from
+ *   {@link readLockfile}; empty without a Cargo.lock.
+ */
+export function contractGates(contract: ClippyContract, packages: ReadonlyMap<string, readonly LockedPackage[]>): ClippyGate[] {
+  const crates = [...new Set([contract.crate, ...contract.entries.map((entry) => entry.crate)])];
+  return crates.map((crate) => {
+    const copies = packages.get(crate) ?? [];
+    const versions = lockedVersions(copies);
+    return { crate, lockedVersions: versions, version: copies.some((entry) => entry.local) ? "local" : versions[0] };
+  });
+}
+
+/**
+ * The entries a repository must carry: each entry whose gate crate is a
+ * workspace member, or is locked at or above the entry's `since`.
  *
  * @param contract - The contract.
- * @param version - A registry version, `"local"` for the crate's own
- *   workspace (every entry applies), or undefined when the crate is not used
- *   (no entry applies).
+ * @param gates - How the repository locks the gate crates, from {@link contractGates}.
  */
-export function requiredEntries(contract: ClippyContract, version: string | undefined): ClippyContractEntry[] {
-  if (version === undefined) return [];
-  if (version === "local") return contract.entries;
-  return contract.entries.filter((entry) => compareVersions(entry.since, version) <= 0);
+export function requiredEntries(contract: ClippyContract, gates: readonly ClippyGate[]): ClippyContractEntry[] {
+  return contract.entries.filter((entry) => {
+    const version = gates.find((gate) => gate.crate === entry.crate)?.version;
+    return version === "local" || (version !== undefined && compareVersions(entry.since, version) <= 0);
+  });
+}
+
+/**
+ * Describes the gates for messages: `aster_forge_db 0.1.0-alpha.6`,
+ * `aster_forge_db workspace member` or `no aster_forge_db in Cargo.lock`,
+ * joined by commas.
+ *
+ * @param code - Formats crate and file names as Markdown code.
+ */
+export function describeGates(gates: readonly ClippyGate[], code = false): string {
+  const name = (text: string) => (code ? `\`${text}\`` : text);
+  return gates.map((gate) => {
+    if (gate.version === undefined) return `no ${name(gate.crate)} in ${name("Cargo.lock")}`;
+    if (gate.version === "local") return `the ${name(gate.crate)} workspace member`;
+    return `${name(gate.crate)} ${gate.version}`;
+  }).join(", ");
 }
 
 function tomlString(value: string): string {
@@ -389,11 +442,8 @@ export interface ClippyPlanOptions {
 
 /** The expected clippy.toml for a checkout, compared with the current one. */
 export interface ClippyPlan {
-  crate: string;
-  /** Registry versions of the crate in Cargo.lock, ascending. */
-  lockedVersions: string[];
-  /** The version the entries follow: the oldest registry version, `local`, or undefined when unused. */
-  contractVersion: string | undefined;
+  /** How Cargo.lock locks each gate crate of the contract. */
+  gates: ClippyGate[];
   entries: ClippyContractEntry[];
   /** Number of required entries. */
   required: number;
@@ -414,16 +464,12 @@ export interface ClippyPlan {
 export async function planClippyContract({ workspace, path = "clippy.toml", contract }: ClippyPlanOptions): Promise<ClippyPlan> {
   contract ??= await loadClippyContract();
   const lock = await readOptional(join(workspace, "Cargo.lock"));
-  const packages = lock === undefined ? [] : readLockfile(lock).get(contract.crate) ?? [];
-  const versions = lockedVersions(packages);
-  const version = packages.some((entry) => entry.local) ? "local" : versions[0];
-  const entries = requiredEntries(contract, version);
+  const gates = contractGates(contract, lock === undefined ? new Map() : readLockfile(lock));
+  const entries = requiredEntries(contract, gates);
   const current = await readOptional(join(workspace, path));
   const content = renderClippyContent(current, entries);
   return {
-    crate: contract.crate,
-    lockedVersions: versions,
-    contractVersion: version,
+    gates,
     entries,
     required: entries.length,
     path,
@@ -436,10 +482,14 @@ export async function planClippyContract({ workspace, path = "clippy.toml", cont
 /** Result of a successful clippy contract check. */
 export interface ClippyValidation {
   outcome: "validated_clippy_contract";
-  crate: string;
-  /** The version the entries follow, `local`, or null when the crate is unused. */
-  version: string | null;
+  /** Each gate crate and the version its entries follow, `local`, or null when the crate is unused. */
+  gates: { crate: string; version: string | null }[];
   required: number;
+}
+
+/** The gates of a plan as reported in results. */
+export function reportedGates(gates: readonly ClippyGate[]): ClippyValidation["gates"] {
+  return gates.map((gate) => ({ crate: gate.crate, version: gate.version ?? null }));
 }
 
 /**
@@ -451,13 +501,10 @@ export interface ClippyValidation {
 export async function validateClippyContractFile(options: ClippyPlanOptions): Promise<ClippyValidation> {
   const plan = await planClippyContract(options);
   if (!plan.inSync) {
-    const scope = plan.contractVersion === undefined
-      ? `no ${plan.crate} in Cargo.lock`
-      : plan.contractVersion === "local" ? `${plan.crate} workspace member` : `${plan.crate} ${plan.contractVersion}`;
     throw new Error(
-      `${plan.path} managed disallowed-methods block is out of sync (${scope}, ${plan.required} required entries); ` +
+      `${plan.path} managed disallowed-methods block is out of sync (${describeGates(plan.gates)}, ${plan.required} required entries); ` +
       "run `node scripts/clippy-contract.ts sync <repository>` with the pinned aster-automation revision",
     );
   }
-  return { outcome: "validated_clippy_contract", crate: plan.crate, version: plan.contractVersion ?? null, required: plan.required };
+  return { outcome: "validated_clippy_contract", gates: reportedGates(plan.gates), required: plan.required };
 }
