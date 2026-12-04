@@ -19,6 +19,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - A shared clippy `disallowed-methods` contract that keeps raw SeaORM transaction, locking and error-inspection entry points behind their AsterForge replacements, gated by the locked `aster_forge_db` version.
 - An opt-in guard that rejects Rust code classifying errors by their message text, with reasoned, audited exemptions.
 - An opt-in guard that rejects test-only crate features, such as `aster_forge_db/test-support`, in the normal feature graph of a shipping build, naming the member and the dependency path that enables them.
+- An opt-in organization floor for the root `Cargo.toml` `[workspace.lints]`: every repository sets at least the shared lints at their minimum level, and may be stricter but never looser.
 - Adoption issues in opt-in downstream repositories after an AsterForge release batch is published, one per repository and batch, with the crates to update, the upgrade command, breaking changes and the clippy contract entries the update starts to require.
 
 ## Trust boundary
@@ -59,6 +60,7 @@ Supported modes:
 - `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the `aster_forge_db` version in `Cargo.lock`; run `node scripts/clippy-contract.ts sync <repository>` from the pinned revision to update it
 - `validate-repository` with `messageClassificationGuard` — additionally rejects Rust code that classifies errors by their message text; see [Message classification guard](#message-classification-guard)
 - `validate-repository` with `testOnlyFeatureGuard` — additionally rejects test-only crate features in a shipping build; see [Test-only feature guard](#test-only-feature-guard)
+- `validate-repository` with `workspaceLintFloor` — additionally requires the root `Cargo.toml` to set every lint of [`contracts/workspace-lints.json`](contracts/workspace-lints.json) at its floor level or stricter; see [Workspace lint floor](#workspace-lint-floor)
 
 ### Workflow rules
 
@@ -158,6 +160,35 @@ This covers a direct normal dependency, a dependency through another member or a
 
 The guard runs cargo, so the job needs a Rust toolchain on `PATH` (GitHub-hosted Ubuntu runners have one; a `rust-toolchain.toml` is honoured) and network access to download the crates Cargo needs to read their manifests. It fails when cargo is missing rather than skipping the check. The `check-test-only-features` mode runs the same check on a workspace outside the repository's configuration, such as a project generated from a template.
 
+### Workspace lint floor
+
+Each repository writes its own `[workspace.lints]` in the root `Cargo.toml`, and members inherit them with `[lints] workspace = true`. [`contracts/workspace-lints.json`](contracts/workspace-lints.json) is the organization floor: the minimum level of each lint, by tool, that every repository already meets:
+
+```json
+"rust": { "unsafe_code": "deny", "unsafe_op_in_unsafe_fn": "deny", "missing_docs": "warn" },
+"clippy": {
+  "allow_attributes": "deny", "allow_attributes_without_reason": "deny",
+  "cast_possible_truncation": "deny", "cast_sign_loss": "deny",
+  "undocumented_unsafe_blocks": "deny", "multiple_unsafe_ops_per_block": "deny"
+}
+```
+
+Enable the check in `validate-repository`:
+
+```json
+"workspaceLintFloor": {}
+```
+
+`manifestPath` (default `Cargo.toml`) names another root manifest; unknown fields are rejected. A repository may be stricter (`forbid` instead of `deny`, extra lints, groups such as `pedantic = { level = "warn", priority = -1 }`, `rustdoc` lints) but never looser. Levels are ordered `allow < warn < deny < forbid`, and only the level is compared: priority orders a group against its members, and the floor lists no group. Validation fails, listing every lint, when a floor lint is missing from its `[workspace.lints.<tool>]` table or set below the floor, for example:
+
+```text
+Cargo.toml [workspace.lints] is below the AsterCommunity lint floor (...); a repository may be stricter than contracts/workspace-lints.json, never looser:
+[workspace.lints.rust] unsafe_code is "warn" (line 57); raise it to "deny" or stricter
+[workspace.lints.clippy] cast_sign_loss is missing; add cast_sign_loss = "deny" or stricter
+```
+
+There is no sync step: the lint tables stay hand-written, and only the floor is enforced. The manifest is read without a TOML dependency, so each lint must be written on one line of its tool's table, as `name = "level"` or `name = { level = "level", priority = N }`. Other spellings TOML allows (`lints.rust.unsafe_code = …` in `[workspace]`, an inline tool table in `[workspace.lints]`, `unsafe_code.level = …`, a `[workspace.lints.rust.unsafe_code]` table, a multi-line value), unknown levels and a table or key defined twice fail validation instead of being read as missing. A group set to a lower level at a higher priority than a floor lint it contains (`pedantic = { level = "allow", priority = 1 }`) would still weaken that lint; the check does not resolve group membership, so review such entries.
+
 ### Forge adoption issues
 
 AsterForge lists its opt-in downstream repositories in `forgeAdoption`:
@@ -209,7 +240,7 @@ The action is written in TypeScript and has no build step: the runner's `node24`
 
 - `src/` holds the action, `scripts/` the maintainer CLI and `test/` the `node --test` suite, all as `.ts`.
 - Only erasable TypeScript is allowed (no `enum`, `namespace`, parameter properties or decorators), and relative imports use the `.ts` extension. `tsconfig.json` enforces both with `erasableSyntaxOnly` and `allowImportingTsExtensions`.
-- Untrusted JSON (configuration, event payloads, GitHub API responses, the clippy and test-only feature contracts, `cargo metadata` output) enters as `unknown` and is narrowed by the decoders in `src/decode.ts`, `src/config.ts` and `src/github-types.ts`; the types are derived from those checks.
+- Untrusted JSON (configuration, event payloads, GitHub API responses, the clippy, test-only feature and workspace lint contracts, `cargo metadata` output) enters as `unknown` and is narrowed by the decoders in `src/decode.ts`, `src/config.ts` and `src/github-types.ts`; the types are derived from those checks.
 - `typescript` and `@types/node` are development dependencies used only for type checking.
 
 Requires Node.js 24 or newer.

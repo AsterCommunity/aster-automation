@@ -166,6 +166,31 @@ test("repository contract runs the opt-in test-only feature guard on the configu
   }
 });
 
+test("repository contract enforces the opt-in workspace lint floor on the configured manifest", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    mkdirSync(join(workspace, "rust"));
+    writeFileSync(join(workspace, "rust", "Cargo.toml"), "[workspace.lints.rust]\nunsafe_code = \"warn\"\n");
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).workspaceLintFloor, null);
+    const floored = { ...minimal, workspaceLintFloor: { manifestPath: "rust/Cargo.toml" } };
+    await assert.rejects(validateRepositoryContract({ workspace, config: floored }), (error: unknown) => {
+      const message = errorMessage(error);
+      assert.match(message, /^rust\/Cargo\.toml \[workspace\.lints\] is below the AsterCommunity lint floor \(https:\/\/github\.com\/AsterCommunity\/aster-automation\/blob\/main\/README\.md#workspace-lint-floor\)/);
+      assert.match(message, /\n\[workspace\.lints\.rust\] unsafe_code is "warn" \(line 2\); raise it to "deny" or stricter\n/);
+      assert.match(message, /\n\[workspace\.lints\.clippy\] cast_sign_loss is missing; add cast_sign_loss = "deny" or stricter/);
+      return true;
+    });
+    // The root has no Cargo.toml.
+    await assert.rejects(validateRepositoryContract({ workspace, config: { ...minimal, workspaceLintFloor: {} } }), /^Error: workspace lint floor: Cargo\.toml does not exist$/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 // The same layout the Self-test workflow gives the action on a real runner.
 test("the committed fixture repository satisfies the contract", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "aster-automation-fixture-"));
@@ -194,6 +219,7 @@ test("the committed fixture repository satisfies the contract", async () => {
         { crate: "aster_forge_runtime", features: ["database-container-tests"], reason: "not in Cargo.lock" },
       ],
     });
+    assert.deepEqual(result.workspaceLintFloor, { outcome: "validated_workspace_lints", manifestPath: "Cargo.toml", checked: 9 });
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

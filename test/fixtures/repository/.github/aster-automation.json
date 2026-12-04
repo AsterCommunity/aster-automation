@@ -61,5 +61,6 @@
   "messageClassificationGuard": {
     "paths": ["src/**/*.rs"]
   },
-  "testOnlyFeatureGuard": {}
+  "testOnlyFeatureGuard": {},
+  "workspaceLintFloor": {}
 }
