@@ -481,6 +481,17 @@ test("repository contract reads a plain automation pin whole and ignores comment
   }
 });
 
+test("repository contract names the workflow whose uses value it cannot read", async () => {
+  const message = await contractError({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+    sources: { W: workflowSource("W", "x", ["src/live.rs"]).replace("uses: AsterCommunity/aster-automation@x", "uses: 'AsterCommunity/aster-automation@v0.1' junk") },
+    pin: "v0.1",
+  });
+  assert.match(message, /^W\.yml: cannot read its uses: references: uses has an unterminated quoted scalar/);
+});
+
 test("a repository without an automation caller has no pin", () => {
   assert.match(defined(automationPinIssue(new Set())), /^no workflow calls AsterCommunity\/aster-automation; pin it to a full 40-character commit SHA/);
   assert.equal(automationPinIssue(new Set(["v0.1"])), undefined);

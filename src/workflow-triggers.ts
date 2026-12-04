@@ -370,42 +370,79 @@ export interface UsesReference {
   ref: string;
 }
 
-// A `uses:` key in key position: at the line start (or after `- `) in a
-// block mapping, or after `{` / `,` in a flow mapping.
-const USES_KEY = /(^\s*(?:-\s+)?|[{,]\s*)uses:\s*/g;
+// A quoted scalar token, or a plain one up to the `,` / `}` / `]` that ends a
+// flow collection entry.
+const FLOW_SCALAR = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,{}[\]]*)/;
+// A flow mapping key followed by `:`, and the spellings of the key `uses`.
+const FLOW_KEY = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"',{}[\]:][^,{}[\]:]*?)\s*:(?=\s|"|'|$)/;
+const USES_KEYS = ["uses", "'uses'", '"uses"'];
 
-// The scalar at the start of `text`, unquoted. A plain scalar runs to the end
-// of the line, or in a flow mapping to the `,` / `}` that ends it, so a quote
-// inside it (`@v0.1'backup`) is part of the value. A quoted scalar followed by
-// anything else is invalid YAML and yields `undefined`.
-function leadingScalar(text: string, flow: boolean): string | undefined {
-  const end = flow ? /^\s*(?:[,}].*)?$/ : /^\s*$/;
-  const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')/.exec(text);
-  if (quoted) {
-    if (!end.test(text.slice(quoted[0].length))) return undefined;
-    return quoted[1] ?? quoted[2]?.replaceAll("''", "'");
+// The scalar a key `uses` is mapped to: unquoted with the same rules as every
+// other scalar this reader decodes (`\/` in a double-quoted scalar is `/`,
+// `''` in a single-quoted one is `'`, and a quote inside a plain scalar is
+// content), or a reader error rather than a skipped caller.
+function usesReference(text: string, references: UsesReference[]): void {
+  if (isNull(text)) return;
+  const value = unquote(text, "uses");
+  const at = value.indexOf("@");
+  // `./local` actions and `docker://` images without a tag carry no ref.
+  if (at > 0) references.push({ action: value.slice(0, at), ref: value.slice(at + 1) });
+}
+
+// Reads the `uses` entries of the flow collections in `text`, which starts a
+// flow collection (`{` or `[`) and ends with the line. Quoted scalars are
+// skipped whole, so `{uses: …}` inside a string is content.
+function flowUses(text: string, references: UsesReference[]): void {
+  let quote: string | undefined;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const inside = quote !== undefined;
+    const step = nextQuote(text, index, quote);
+    quote = step.quote;
+    index += step.skip;
+    if (inside || quote || (char !== "{" && char !== ",")) continue;
+    const rest = text.slice(index + 1).trimStart();
+    const key = FLOW_KEY.exec(rest);
+    if (!key || !USES_KEYS.includes(key[0].slice(0, -1).trim())) continue;
+    const value = rest.slice(key[0].length).trimStart();
+    const scalar = FLOW_SCALAR.exec(value)?.[0] ?? "";
+    // A quoted scalar followed by more text is invalid YAML.
+    if (!/^\s*(?:[,}\]]|$)/.test(value.slice(scalar.length))) throw new Error(`uses has text after its quoted scalar: ${value}`);
+    usesReference(scalar.trim(), references);
   }
-  return (flow ? /^[^,}]*/.exec(text)?.[0] ?? "" : text).trim();
 }
 
 /**
- * Lists the `uses:` references of a workflow file with their quotes removed.
- * Comments are ignored, so `# uses: x@main` is not a reference. References
- * without `@`, such as a local `./.github/actions/x`, are skipped.
+ * Lists the `uses` references of a workflow file with their quotes removed.
+ *
+ * Only `uses` keys count: of a block mapping (`uses: …`, `- uses: …`,
+ * `'uses': …`) or of a flow mapping (`- { uses: … }`). Comments, quoted
+ * strings and block scalars such as a `run: |` script are content, so text
+ * that merely contains `uses:` is not a reference. References without `@`,
+ * such as a local `./.github/actions/x`, are skipped.
  *
  * @param source - Workflow file contents.
  * @returns The references in file order.
+ * @throws Error when a `uses` value is a scalar the reader cannot decode, so
+ *   an unreadable caller is never skipped.
  */
 export function usesReferences(source: string): UsesReference[] {
   const references: UsesReference[] = [];
-  for (const raw of source.split(/\r?\n/)) {
-    const line = stripComment(raw);
-    for (const match of line.matchAll(USES_KEY)) {
-      const flow = /[{,]/.test(match[1] ?? "");
-      const value = leadingScalar(line.slice(match.index + match[0].length), flow);
-      const at = value?.indexOf("@") ?? -1;
-      if (value !== undefined && at > 0) references.push({ action: value.slice(0, at), ref: value.slice(at + 1) });
-    }
+  // Lines indented deeper than the key that opened a block scalar belong to
+  // that scalar.
+  let blockScalarKey: number | undefined;
+  for (const line of logicalLines(source)) {
+    if (blockScalarKey !== undefined && (line.indent > blockScalarKey || line.tab)) continue;
+    blockScalarKey = undefined;
+    // Sequence markers (`- `, `- - `) precede the node of the line.
+    const marker = /^(?:-(?:\s+|$))*/.exec(line.text)?.[0] ?? "";
+    const node = line.text.slice(marker.length);
+    // `{ uses: … }` is a flow mapping, not a block entry with the key `{ uses`.
+    const entry = /^[{[]/.test(node) ? undefined : parseEntry(node);
+    const value = entry ? entry.value : node;
+    if (entry?.key === "uses") usesReference(value, references);
+    else if (/^[|>]/.test(value)) blockScalarKey = line.indent + marker.length;
+    else if (/^[{[]/.test(value)) flowUses(value, references);
   }
   return references;
 }

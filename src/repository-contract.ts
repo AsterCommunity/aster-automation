@@ -26,7 +26,7 @@ import type { MessageClassificationValidation } from "./message-classification.t
 import { checkTestOnlyFeatures } from "./test-only-features.ts";
 import type { TestOnlyFeatureValidation } from "./test-only-features.ts";
 import { ALL_PATHS, pullRequestPaths, usesReferences, workflowName } from "./workflow-triggers.ts";
-import type { PullRequestPaths } from "./workflow-triggers.ts";
+import type { PullRequestPaths, UsesReference } from "./workflow-triggers.ts";
 
 /**
  * A `uses:` reference of another action pinned to something other than a full
@@ -181,7 +181,13 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
     // References are read without their quotes, so quoting cannot hide a
     // caller from the pin check, and a plain scalar is read whole, so a
     // suffix such as `@v0.1'backup` is checked rather than cut off.
-    for (const { action, ref } of usesReferences(source)) {
+    let references: UsesReference[];
+    try {
+      references = usesReferences(source);
+    } catch (error) {
+      throw new Error(`${file}: cannot read its uses: references: ${errorMessage(error)}`);
+    }
+    for (const { action, ref } of references) {
       if (action === "AsterCommunity/aster-automation") pins.add(ref);
       else if (!/^[0-9a-f]{40}$/.test(ref)) mutableActionPins.push({ file, pin: ref });
     }

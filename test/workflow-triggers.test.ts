@@ -170,18 +170,36 @@ test("uses references are read from uses keys with their quotes removed", () => 
     "      - uses: 'a/quoted@v2'",
     "      - uses: a/plain@v0.1'backup",
     "      - uses: 'it''s/escaped@v3'",
+    "      - uses: \"a\\/escaped@v4\"",
+    "      - 'uses': a/quoted-key@v5",
+    "      - \"uses\": a/double-quoted-key@v6",
     "      - uses: ./.github/actions/local",
-    "      - run: echo uses: a/text@v4",
-    "    more: [{ uses: 'a/flow@v5', with: { x: 1 } }, {uses: a/flow-plain@v6}]",
-    "      - uses: 'a/trailing@v7' junk",
+    "      - run: echo uses: a/text@main",
+    "      - run: 'echo \"{uses: a/in-string@main}\"'",
+    "      - run: |",
+    "          uses: a/block-scalar@main",
+    "          - uses: a/block-scalar-item@main",
+    "        uses: a/after-block@v7",
+    "      - { uses: 'a/flow@v8', with: { x: 1 } }",
+    "    more: [{uses: a/flow-plain@v9}, {'uses': a/flow-quoted-key@v10}]",
   );
   assert.deepEqual(usesReferences(source), [
     { action: "a/reusable/.github/workflows/w.yml", ref: "v1" },
     { action: "a/quoted", ref: "v2" },
     { action: "a/plain", ref: "v0.1'backup" },
     { action: "it's/escaped", ref: "v3" },
-    { action: "a/flow", ref: "v5" },
-    { action: "a/flow-plain", ref: "v6" },
+    { action: "a/escaped", ref: "v4" },
+    { action: "a/quoted-key", ref: "v5" },
+    { action: "a/double-quoted-key", ref: "v6" },
+    { action: "a/after-block", ref: "v7" },
+    { action: "a/flow", ref: "v8" },
+    { action: "a/flow-plain", ref: "v9" },
+    { action: "a/flow-quoted-key", ref: "v10" },
   ]);
 });
 
+test("a uses value the reader cannot decode is an error, not a skipped caller", () => {
+  assert.throws(() => usesReferences(workflow("      - uses: 'a/b@x' junk")), /uses has an unterminated quoted scalar/);
+  assert.throws(() => usesReferences(workflow("      - uses: \"a/b@\\q\"")), /uses has a double-quoted scalar the reader cannot decode/);
+  assert.throws(() => usesReferences(workflow("      - { uses: 'a/b@x' junk }")), /uses has text after its quoted scalar/);
+});
