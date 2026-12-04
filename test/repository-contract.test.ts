@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { loadConfig } from "../src/config.ts";
-import { validateRepositoryContract } from "../src/repository-contract.ts";
+import { automationPinIssue, validateRepositoryContract } from "../src/repository-contract.ts";
 import type { AutomationConfig } from "../src/config.ts";
 import { errorMessage } from "../src/github-client.ts";
 import { config } from "./fixture-config.ts";
@@ -29,15 +29,16 @@ function diagnosticsSource(names: readonly string[], pin: string): string {
 
 // Builds a minimal tracked git workspace whose workflow files satisfy the
 // contract checks, plus the given repository files for the path audit.
-// `sources` overrides the generated file of a workflow, keyed by its name.
-async function contractWorkspace({ rules, workflows, files, sources = {} }: {
+// `sources` overrides the generated file of a workflow, keyed by its name;
+// `pin` is the automation pin of the generated files.
+async function contractWorkspace({ rules, workflows, files, sources = {}, pin = "c".repeat(40) }: {
   rules: AutomationConfig["labels"]["rules"];
   workflows: AutomationConfig["workflows"];
   files: readonly string[];
   sources?: Readonly<Record<string, string>>;
+  pin?: string;
 }): Promise<{ workspace: string; config: AutomationConfig }> {
   const workspace = await mkdtemp(join(tmpdir(), "aster-automation-contract-"));
-  const pin = "c".repeat(40);
   const root = join(workspace, ".github", "workflows");
   mkdirSync(root, { recursive: true });
   for (const workflow of workflows) {
@@ -359,4 +360,102 @@ test("repository contract rejects an unreadable trigger and duplicate workflow n
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
+});
+
+const PIN_FORMS = /use a full 40-character commit SHA, a release tag vMAJOR\.MINOR \(such as v0\.1\) or vMAJOR\.MINOR\.PATCH \(such as v0\.1\.0\)$/;
+
+test("repository contract accepts a full SHA, a minor release tag or an exact release tag as the shared pin", async () => {
+  for (const pin of [PIN, "v0.1", "v0.1.0", "v12.34", "v1.20.300"]) {
+    const { workspace, config: minimal } = await contractWorkspace({
+      rules: [{ label: "Live", paths: ["src/**"] }],
+      workflows: [{ name: "W", paths: ["src/live.rs"] }],
+      files: ["src/live.rs"],
+      pin,
+    });
+    try {
+      const result = await validateRepositoryContract({ workspace, config: minimal });
+      assert.equal(result.automationPin, pin);
+      // The automation's own pin is never reported as a mutable action pin.
+      assert.deepEqual(result.mutableActionPins, []);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  }
+});
+
+test("repository contract still reports other actions pinned by tag", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+    sources: { W: `${workflowSource("W", "v0.1", ["src/live.rs"])}uses: actions/checkout@v6\n` },
+    pin: "v0.1",
+  });
+  try {
+    const result = await validateRepositoryContract({ workspace, config: minimal });
+    assert.equal(result.automationPin, "v0.1");
+    assert.deepEqual(result.mutableActionPins, [{ file: "W.yml", pin: "v6" }]);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("repository contract rejects branches, short SHAs and other pin shapes with the accepted forms", async () => {
+  for (const pin of ["main", "v0", "v0.1-rc", "v0.1.0-rc.1", "v0.1.0.1", "0.1", "V0.1", "c".repeat(7), "c".repeat(39), "C".repeat(40)]) {
+    const message = await contractError({
+      rules: [{ label: "Live", paths: ["src/**"] }],
+      workflows: [{ name: "W", paths: ["src/live.rs"] }],
+      files: ["src/live.rs"],
+      pin,
+    });
+    assert.ok(message.startsWith(`automation pin "${pin}" is not an accepted pin; `), message);
+    assert.match(message, PIN_FORMS);
+  }
+});
+
+test("repository contract rejects callers that do not share one pin", async () => {
+  for (const other of [PIN, "v0.1.0", "main"]) {
+    const message = await contractError({
+      rules: [{ label: "Live", paths: ["src/**"] }],
+      workflows: [{ name: "W", paths: ["src/live.rs"] }],
+      files: ["src/live.rs"],
+      sources: { W: workflowSource("W", other, ["src/live.rs"]) },
+      pin: "v0.1",
+    });
+    assert.ok(message.startsWith(`automation callers must share one pin, found ${[other, "v0.1"].sort().join(", ")}; use the same pin in every caller: `), message);
+  }
+});
+
+test("repository contract reads quoted automation callers", async () => {
+  const quoted = (pin: string, quote: string): string =>
+    workflowSource("W", "x", ["src/live.rs"]).replace("AsterCommunity/aster-automation@x", `${quote}AsterCommunity/aster-automation@${pin}${quote}`);
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+    sources: { W: quoted("v0.1", "'") },
+    pin: "v0.1",
+  });
+  try {
+    const result = await validateRepositoryContract({ workspace, config: minimal });
+    assert.equal(result.automationPin, "v0.1");
+    assert.deepEqual(result.mutableActionPins, []);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+  for (const quote of ["'", '"']) {
+    const branch = await contractError({
+      rules: [{ label: "Live", paths: ["src/**"] }],
+      workflows: [{ name: "W", paths: ["src/live.rs"] }],
+      files: ["src/live.rs"],
+      sources: { W: quoted("main", quote) },
+      pin: "v0.1",
+    });
+    assert.ok(branch.startsWith("automation callers must share one pin, found main, v0.1; "), branch);
+  }
+});
+
+test("a repository without an automation caller has no pin", () => {
+  assert.match(defined(automationPinIssue(new Set())), /^no workflow calls AsterCommunity\/aster-automation; pin it to a full 40-character commit SHA/);
+  assert.equal(automationPinIssue(new Set(["v0.1"])), undefined);
 });

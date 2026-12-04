@@ -13,7 +13,9 @@ This repository owns the GitHub API client, state machines, rendering, validatio
 
 ## Pinned code is executed code
 
-The action is TypeScript run without a build step. `action.yml` declares `runs.using: node24` with `main: src/action.ts`, and the runner executes the source directly by stripping types. There is no bundle, no `dist/` and no runtime dependency, so the full commit SHA a workflow pins is exactly the code that runs. Review a pin update by reading the source diff; there is no generated artifact to compare.
+The action is TypeScript run without a build step. `action.yml` declares `runs.using: node24` with `main: src/action.ts`, and the runner executes the source directly by stripping types. There is no bundle, no `dist/` and no runtime dependency, so the commit a workflow's pin resolves to is exactly the code that runs. Review a pin update, or a release that moves the `vX.Y` tag a repository pins, by reading the source diff; there is no generated artifact to compare.
+
+`AUTOMATION_PIN` below is the repository's one shared pin: a release tag `vX.Y` (the default), an exact release `vX.Y.Z` or a full commit SHA. See [Versioning](../README.md#versioning).
 
 The maintainer CLI (`scripts/clippy-contract.ts`) is run the same way with Node.js 24 or newer and needs no `npm install`.
 
@@ -49,7 +51,7 @@ jobs:
         with:
           app-id: ${{ vars.ASTER_AUTOMATION_APP_ID }}
           private-key: ${{ secrets.ASTER_AUTOMATION_PRIVATE_KEY }}
-      - uses: AsterCommunity/aster-automation@PINNED_AUTOMATION_SHA
+      - uses: AsterCommunity/aster-automation@AUTOMATION_PIN
         with:
           mode: pr-automation
           token: ${{ steps.app-token.outputs.token }}
@@ -87,13 +89,13 @@ No manual step is needed. Upgrade every caller of `ci-diagnostics` in a reposito
 
 ## Validation workflow
 
-Call modes `validate-config` and `validate-repository` after checkout. Both modes perform no GitHub writes; `validate-repository` cross-checks workflow names, diagnostics subscriptions, and the shared immutable automation pin, and requires each `workflows` rule's `paths` to equal its workflow's pull-request `paths` (`["**"]` for an unfiltered workflow; workflows that never run for pull requests have no rule). See [Workflow rules](../README.md#workflow-rules).
+Call modes `validate-config` and `validate-repository` after checkout. Both modes perform no GitHub writes; `validate-repository` cross-checks workflow names, diagnostics subscriptions, and the shared automation pin, and requires each `workflows` rule's `paths` to equal its workflow's pull-request `paths` (`["**"]` for an unfiltered workflow; workflows that never run for pull requests have no rule). See [Workflow rules](../README.md#workflow-rules).
 
 ## Acceptance
 
 - The target repository configuration validates.
 - Type checking, unit tests and the `Self-test` workflow pass in the shared repository.
-- A target pull request receives labels and one aggregate gate from the pinned action commit.
+- A target pull request receives labels and one aggregate gate from the pinned action.
 - A source workflow completion updates the same gate and diagnostic comment.
 - A readiness check explains external-check, review, draft, conflict, and thread blockers for the current head.
 - A scheduled sweep repairs a missed event without requiring a new pull request push.
@@ -139,7 +141,7 @@ concurrency:
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
-      - uses: AsterCommunity/aster-automation@PINNED_AUTOMATION_SHA
+      - uses: AsterCommunity/aster-automation@AUTOMATION_PIN
         with:
           mode: sync-clippy-contract
           token: ${{ steps.clippy-token.outputs.token }}
