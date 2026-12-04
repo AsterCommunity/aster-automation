@@ -47,7 +47,8 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html); befo
 4. Publish the GitHub release with the changelog section as notes:
 
    ```bash
-   awk '/^## \[X\.Y\.Z\]/ { found = 1; next } found && /^## \[/ { exit } found' CHANGELOG.md > /tmp/notes.md
+   git show "$sha:CHANGELOG.md" | awk '/^## \[X\.Y\.Z\]/ { found = 1; next } found && /^## \[/ { exit } found' > /tmp/notes.md
+   test -s /tmp/notes.md   # the release commit has a section for X.Y.Z
    gh release create vX.Y.Z --repo AsterCommunity/aster-automation --verify-tag --title vX.Y.Z --notes-file /tmp/notes.md
    ```
 
@@ -60,15 +61,19 @@ git tag -a vX.Y -m "vX.Y -> vX.Y.Z" "$sha"
 git push origin refs/tags/vX.Y
 ```
 
-For a patch release, check that the move is forward, then move it:
+For a patch release, move it only if the move is forward, and only if nobody moved it since you fetched it:
 
 ```bash
 git fetch origin --tags --force
-git merge-base --is-ancestor "$(git rev-parse 'vX.Y^{commit}')" "$sha" && echo forward
-git tag -f -a vX.Y -m "vX.Y -> vX.Y.Z" "$sha"
-git push --force origin refs/tags/vX.Y
+old=$(git rev-parse refs/tags/vX.Y)
+if git merge-base --is-ancestor "$(git rev-parse 'vX.Y^{commit}')" "$sha"; then
+  git tag -f -a vX.Y -m "vX.Y -> vX.Y.Z" "$sha"
+  git push --force-with-lease=refs/tags/vX.Y:"$old" origin refs/tags/vX.Y
+else
+  echo "vX.Y would not move forward; stop" >&2
+fi
 ```
 
-This is the only sanctioned force push in this repository: it rewrites nothing but the `vX.Y` tag. Never force-push a branch or a `vX.Y.Z` tag. Confirm the result with `git ls-remote --tags origin 'vX.Y*'`: `vX.Y^{}` and `vX.Y.Z^{}` must name the same commit.
+A rejected push (`stale info`) means the tag moved after the fetch: start this section again. This is the only sanctioned force push in this repository: it rewrites nothing but the `vX.Y` tag. Never force-push a branch or a `vX.Y.Z` tag. Confirm the result with `git ls-remote --tags origin 'vX.Y*'`: `vX.Y^{}` and `vX.Y.Z^{}` must name the same commit.
 
 Repositories pinned to `vX.Y` run the new release from their next workflow run. Repositories pinned to `vX.Y.Z` or a SHA, or moving to a new minor line, update their pin in a pull request; every caller in a repository changes in the same pull request, because `validate-repository` requires one shared pin.

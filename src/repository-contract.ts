@@ -178,10 +178,12 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
       workflowFiles.set(name, [...(workflowFiles.get(name) ?? []), { file, source }]);
     }
     if (name === "CI Diagnostics") subscriptions = subscribedWorkflows(source);
-    // Both capture groups always participate, so `?? ""` never applies.
-    for (const match of source.matchAll(/uses:\s*([^\s@]+)@([^\s#]+)/g)) {
-      const action = match[1] ?? "";
-      const pin = match[2] ?? "";
+    // A quoted `uses:` scalar is read without its quotes, so quoting cannot
+    // hide a caller from the pin check. The action and pin groups always
+    // participate, so `?? ""` never applies.
+    for (const match of source.matchAll(/uses:\s*(["']?)([^\s@"']+)@([^\s#"']+)\1/g)) {
+      const action = match[2] ?? "";
+      const pin = match[3] ?? "";
       if (action === "AsterCommunity/aster-automation") pins.add(pin);
       else if (!/^[0-9a-f]{40}$/.test(pin)) mutableActionPins.push({ file, pin });
     }

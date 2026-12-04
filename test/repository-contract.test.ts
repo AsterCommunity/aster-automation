@@ -426,6 +426,35 @@ test("repository contract rejects callers that do not share one pin", async () =
   }
 });
 
+test("repository contract reads quoted automation callers", async () => {
+  const quoted = (pin: string, quote: string): string =>
+    workflowSource("W", "x", ["src/live.rs"]).replace("AsterCommunity/aster-automation@x", `${quote}AsterCommunity/aster-automation@${pin}${quote}`);
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+    sources: { W: quoted("v0.1", "'") },
+    pin: "v0.1",
+  });
+  try {
+    const result = await validateRepositoryContract({ workspace, config: minimal });
+    assert.equal(result.automationPin, "v0.1");
+    assert.deepEqual(result.mutableActionPins, []);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+  for (const quote of ["'", '"']) {
+    const branch = await contractError({
+      rules: [{ label: "Live", paths: ["src/**"] }],
+      workflows: [{ name: "W", paths: ["src/live.rs"] }],
+      files: ["src/live.rs"],
+      sources: { W: quoted("main", quote) },
+      pin: "v0.1",
+    });
+    assert.ok(branch.startsWith("automation callers must share one pin, found main, v0.1; "), branch);
+  }
+});
+
 test("a repository without an automation caller has no pin", () => {
   assert.match(defined(automationPinIssue(new Set())), /^no workflow calls AsterCommunity\/aster-automation; pin it to a full 40-character commit SHA/);
   assert.equal(automationPinIssue(new Set(["v0.1"])), undefined);
