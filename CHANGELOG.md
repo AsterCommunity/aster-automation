@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Test-only feature contract entries for AsterForge's Redis container tests:
+  - `aster_forge_auth` `login-backoff-redis-tests` joins the existing `0.1.0-alpha.6` entry. It shipped in the same release as the shared login backoff (AsterCommunity/AsterForge#126) and was never registered.
+  - `aster_forge_middleware` `shared-rate-limit-redis-tests` is registered from `0.1.0-alpha.7`, the first release with deployment-wide rate limits (AsterCommunity/AsterForge#190).
+  - Both turn on `aster_forge_cache/redis` for tests only, and Forge enables them in dev-dependencies only.
+
 ## [0.1.3] - 2026-12-06
 
 ### Added
