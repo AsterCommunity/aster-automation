@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Clippy contract entries that keep code from reading the system clock directly (#28, AsterCommunity/AsterForge#273): `chrono::Utc::now`, `chrono::Local::now` and `std::time::SystemTime::now`. The reason names the replacement, `aster_forge_utils::time::Clock`: inject it (`SystemClock` in production, `ManualClock` in tests), and use `std::time::Instant` for elapsed time. A raw reading panics before 1970 (`Utc::now`), carries nanoseconds that only `SQLite` keeps, can fall inside a leap second, and cannot be injected. The entries are gated on `aster_forge_utils` `0.1.0-beta.1`, the first release that ships `Clock` (AsterCommunity/AsterForge#219), so they apply to AsterForge itself (a workspace member carries every entry) and to a product only once it locks that release; products track their migration in AsterCommunity/AsterDrive#823, AsterCommunity/AsterYggdrasil#145 and AsterCommunity/AsterACME#69.
+
 ## [0.1.1] - 2026-12-05
 
 ### Added
