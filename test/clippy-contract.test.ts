@@ -344,6 +344,28 @@ test("the shipped contract is valid and sorted by introduction", async () => {
     assert.equal(entry.since, "0.1.0-beta.1");
     assert.match(entry.reason, /^entities never create tables: .*migration entries.*aster_forge_db_migration::run_product_migrations.*assert_schema_equals_entities/);
   }
+  // No direct system clock reads: every wall-clock reading goes through the injected Clock,
+  // gated on the aster_forge_utils release that ships it (AsterForge #219, #273).
+  const clock = shipped.entries.filter((entry) => entry.crate === "aster_forge_utils");
+  assert.deepEqual(clock.map((entry) => entry.path), [
+    "chrono::Utc::now",
+    "chrono::Local::now",
+    "std::time::SystemTime::now",
+  ]);
+  for (const entry of clock) {
+    assert.equal(entry.since, "0.1.0-beta.1");
+    assert.match(entry.reason, /^use aster_forge_utils::time::Clock \(inject it; SystemClock in production, ManualClock in tests\)/);
+  }
+  assert.match(item(clock, 2).reason, /for elapsed time use std::time::Instant$/);
+  // They follow the aster_forge_utils lock alone: a repository below beta.1 keeps its block.
+  const clockPaths = clock.map((entry) => entry.path);
+  const shippedRequired = (packages: Record<string, string>) =>
+    requiredEntries(shipped, contractGates(shipped, readLockfile(mixedLock(packages)))).map((entry) => entry.path);
+  const before = shippedRequired({ aster_forge_db: "0.1.0-alpha.6", aster_forge_db_migration: "0.1.0-beta.1", aster_forge_utils: "0.1.0-alpha.9" });
+  assert.ok(before.length > 0);
+  assert.ok(before.every((path) => !clockPaths.includes(path)));
+  assert.deepEqual(shippedRequired({ aster_forge_utils: "0.1.0-beta.1" }), clockPaths);
+  assert.deepEqual(shippedRequired({ aster_forge_utils: "local" }), clockPaths);
   assert.throws(() => validateClippyContract({ ...shipped, entries: [...shipped.entries, item(shipped.entries, 0)] }), /twice/);
   assert.throws(() => validateClippyContract({ ...shipped, entries: [{ path: "begin", reason: "x", since: "0.1.0" }] }), /not a Rust path/);
 });
