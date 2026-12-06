@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-06
+
 ### Added
 
 - Clippy contract entries that keep code from reading the system clock directly (#28, AsterCommunity/AsterForge#273): `chrono::Utc::now`, `chrono::Local::now` and `std::time::SystemTime::now`. The reason names the replacement, `aster_forge_utils::time::Clock`: inject it (`SystemClock` in production, `ManualClock` in tests), and use `std::time::Instant` for elapsed time. A raw reading panics before 1970 (`Utc::now`), carries nanoseconds that only `SQLite` keeps, can fall inside a leap second, and cannot be injected. The entries are gated on `aster_forge_utils` `0.1.0-beta.1`, the first release that ships `Clock` (AsterCommunity/AsterForge#219), so they apply to AsterForge itself (a workspace member carries every entry) and to a product only once it locks that release; products track their migration in AsterCommunity/AsterDrive#823, AsterCommunity/AsterYggdrasil#145 and AsterCommunity/AsterACME#69.
@@ -60,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/AsterCommunity/aster-automation/releases/tag/v0.1.0
