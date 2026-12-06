@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Clippy contract entry for raw SQL text (AsterCommunity/AsterForge#191): `sea_orm::ConnectionTrait::execute_unprepared` skips SeaORM's metric callback, so every statement sent through it was missing from the `db.client.*` metrics. The reason names the replacement, `aster_forge_db::ExecuteSql`: `execute_sql` runs a statement through the prepared-statement protocol, where the connection's own callback records it, and `execute_unprepared_sql` runs what that protocol refuses (PostgreSQL and MySQL scripts of several statements, MySQL statements such as `LOCK TABLES` or `CREATE TRIGGER`) and records one query metric into the recorder it is given. The entry is gated on `aster_forge_db` `0.1.0-beta.1`, like the other entries whose replacement is not released yet (`0.1.0-alpha.6` is the newest `aster_forge_db` on crates.io), so it applies to AsterForge itself (a workspace member carries every entry) and to a product only once it locks that release.
 - Test-only feature contract entry for AsterForge's log capture (AsterCommunity/AsterForge#295): `aster_forge_logging` `test-support` from `0.1.0-alpha.4`, the first release of the crate that ships it (`0.1.0-alpha.3` on crates.io predates the logging facade). It compiles `test_support::CapturedLogs`, which Forge crates enable in dev-dependencies only.
 
 ## [0.1.2] - 2026-12-06

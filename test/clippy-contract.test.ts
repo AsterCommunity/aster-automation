@@ -366,6 +366,18 @@ test("the shipped contract is valid and sorted by introduction", async () => {
   assert.ok(before.every((path) => !clockPaths.includes(path)));
   assert.deepEqual(shippedRequired({ aster_forge_utils: "0.1.0-beta.1" }), clockPaths);
   assert.deepEqual(shippedRequired({ aster_forge_utils: "local" }), clockPaths);
+  // SQL text goes through aster_forge_db::ExecuteSql, which the query metrics see (AsterForge #191),
+  // gated on the aster_forge_db release that ships it: a repository on alpha.6 keeps its block.
+  const unprepared = shipped.entries.filter((entry) => entry.path === "sea_orm::ConnectionTrait::execute_unprepared");
+  assert.equal(unprepared.length, 1);
+  assert.equal(item(unprepared, 0).crate, "aster_forge_db");
+  assert.equal(item(unprepared, 0).since, "0.1.0-beta.1");
+  assert.match(item(unprepared, 0).reason, /db\.client\.\* metrics; use aster_forge_db::ExecuteSql::execute_sql, or execute_unprepared_sql/);
+  const dbOnly = (version: string) => shippedRequired({ aster_forge_db: version });
+  assert.ok(!dbOnly("0.1.0-alpha.7").includes("sea_orm::ConnectionTrait::execute_unprepared"));
+  assert.ok(dbOnly("0.1.0-alpha.7").includes("sea_orm::TransactionTrait::begin"));
+  assert.ok(dbOnly("0.1.0-beta.1").includes("sea_orm::ConnectionTrait::execute_unprepared"));
+  assert.ok(dbOnly("local").includes("sea_orm::ConnectionTrait::execute_unprepared"));
   assert.throws(() => validateClippyContract({ ...shipped, entries: [...shipped.entries, item(shipped.entries, 0)] }), /twice/);
   assert.throws(() => validateClippyContract({ ...shipped, entries: [{ path: "begin", reason: "x", since: "0.1.0" }] }), /not a Rust path/);
 });
