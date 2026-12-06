@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-06
+
 ### Added
 
 - Clippy contract entry for raw SQL text (AsterCommunity/AsterForge#191): `sea_orm::ConnectionTrait::execute_unprepared` skips SeaORM's metric callback, so every statement sent through it was missing from the `db.client.*` metrics. The reason names the replacement, `aster_forge_db::ExecuteSql`: `execute_sql` runs a statement through the prepared-statement protocol, where the connection's own callback records it, and `execute_unprepared_sql` runs what that protocol refuses (PostgreSQL and MySQL scripts of several statements, MySQL statements such as `LOCK TABLES` or `CREATE TRIGGER`) and records one query metric into the recorder it is given. The entry is gated on `aster_forge_db` `0.1.0-beta.1`, like the other entries whose replacement is not released yet (`0.1.0-alpha.6` is the newest `aster_forge_db` on crates.io), so it applies to AsterForge itself (a workspace member carries every entry) and to a product only once it locks that release.
@@ -67,7 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/AsterCommunity/aster-automation/releases/tag/v0.1.0
