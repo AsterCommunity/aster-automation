@@ -128,10 +128,11 @@ Some crates have features that exist only for tests and turn on code in whatever
 { "crate": "aster_forge_tasks", "features": ["database-container-tests"], "since": "0.1.0-alpha.5" },
 { "crate": "aster_forge_config", "features": ["database-container-tests"], "since": "0.1.0-alpha.5" },
 { "crate": "aster_forge_runtime", "features": ["database-container-tests"], "since": "0.1.0-alpha.5" },
-{ "crate": "aster_forge_auth", "features": ["test-support", "database-container-tests"], "since": "0.1.0-alpha.6" }
+{ "crate": "aster_forge_auth", "features": ["test-support", "database-container-tests"], "since": "0.1.0-alpha.6" },
+{ "crate": "aster_forge_logging", "features": ["test-support"], "since": "0.1.0-alpha.4" }
 ```
 
-`aster_forge_db_migration/test-support` adds `test_support`, the panicking schema and identifier assertions domain crates run in their tests; `database-container-tests` (in `aster_forge_db_migration` and each domain crate) enables the PostgreSQL and MySQL tests (RFC 0001, RFC 0002).
+`aster_forge_db_migration/test-support` adds `test_support`, the panicking schema and identifier assertions domain crates run in their tests; `database-container-tests` (in `aster_forge_db_migration` and each domain crate) enables the PostgreSQL and MySQL tests (RFC 0001, RFC 0002). `aster_forge_logging/test-support` adds `test_support::CapturedLogs`, the scoped log capture tests assert on (AsterCommunity/AsterForge#295).
 
 Enable the guard in `validate-repository`:
 

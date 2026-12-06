@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Test-only feature contract entry for AsterForge's log capture (AsterCommunity/AsterForge#295): `aster_forge_logging` `test-support` from `0.1.0-alpha.4`, the first release of the crate that ships it (`0.1.0-alpha.3` on crates.io predates the logging facade). It compiles `test_support::CapturedLogs`, which Forge crates enable in dev-dependencies only.
+
 ## [0.1.2] - 2026-12-06
 
 ### Added
