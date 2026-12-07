@@ -70,6 +70,7 @@ test("the bundled contract lists the AsterForge test-only features from the rele
     { crate: "aster_forge_logging", features: ["test-support"], since: "0.1.0-alpha.4" },
     { crate: "aster_forge_mail", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "aster_forge_config", features: ["test-support"], since: "0.1.0-beta.1" },
+    { crate: "aster_forge_tasks", features: ["test-support"], since: "0.1.0-beta.1" },
   ]);
 });
 
