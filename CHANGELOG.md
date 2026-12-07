@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Test-only feature contract entries for `aster_forge_mail`, `aster_forge_config` and `aster_forge_tasks` `test-support`, from `0.1.0-beta.1`, the first release that has them (AsterCommunity/AsterForge#377). The mail feature adds outbox reads and a test refusal for product tests; the config feature adds a delete that bypasses the system-row protection; the tasks feature adds a scheduled task's state. All three enable `aster_forge_db/test-support`, so a release-profile build with either fails in Forge's build script too; the guard also catches dev-profile shipping builds.
+- Test-only feature contract entries for `aster_forge_mail`, `aster_forge_config`, `aster_forge_tasks` and `aster_forge_runtime` `test-support`, from `0.1.0-beta.1`, the first release that has them (AsterCommunity/AsterForge#377). The mail feature adds outbox reads and a test refusal for product tests; the config feature adds a delete that bypasses the system-row protection; the tasks feature adds a scheduled task's state; the runtime feature adds a lease row as stored. All four enable `aster_forge_db/test-support`, so a release-profile build with either fails in Forge's build script too; the guard also catches dev-profile shipping builds.
 
 - Test-only feature contract entries for AsterForge's Redis container tests:
   - `aster_forge_auth` `login-backoff-redis-tests` joins the existing `0.1.0-alpha.6` entry. It shipped in the same release as the shared login backoff (AsterCommunity/AsterForge#126) and was never registered.
