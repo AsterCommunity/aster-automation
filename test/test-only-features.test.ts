@@ -156,13 +156,19 @@ test("activations are the shortest path from every member that reaches the featu
   assert.throws(() => parseFeatureTree("0a v1.0.0\n2b v1.0.0\n"), /unexpected cargo tree depth/);
 });
 
-test("the crate's own command-line features are not activations", () => {
+test("the crate's own listed command-line features are not activations", () => {
   const tree = parseFeatureTree([
     "0aster_forge_db v0.1.0-alpha.7 (/w/crates/aster_forge_db)",
     "1aster_forge_db feature \"test-support\" (command-line)",
     "2aster_forge_db feature \"database-container-tests\" (command-line)",
+    "2aster_forge_db feature \"fixtures\" (command-line)",
   ].join("\n"));
-  assert.deepEqual(featureActivations(tree, "aster_forge_db", "0.1.0-alpha.7", "test-support"), []);
+  const listed = new Set(["aster_forge_db/test-support", "aster_forge_db/database-container-tests"]);
+  // An unlisted feature of the crate itself may ship, so it is still an activation.
+  assert.deepEqual(featureActivations(tree, "aster_forge_db", "0.1.0-alpha.7", "test-support", listed).map(({ path }) => path), [
+    ["aster_forge_db/fixtures", "aster_forge_db/test-support"],
+  ]);
+  assert.deepEqual(featureActivations(tree, "aster_forge_db", "0.1.0-alpha.7", "database-container-tests", listed), []);
 });
 
 test("a feature enabled only through dev-dependencies passes", async () => {
@@ -235,6 +241,49 @@ test("a member feature that forwards a test-only feature fails, because every me
     { name: "app", manifest: `[features]\nfixtures = ["aster_forge_db/test-support"]\n\n[dependencies]\n${DB} }\n` },
   ]);
   assert.match(message, /\napp: aster_forge_db 0\.1\.0-alpha\.6 feature "test-support" via app\/fixtures -> aster_forge_db\/test-support$/);
+});
+
+test("a listed test-only feature may enable another one, but a shipping feature that enables it fails", () => {
+  // AsterForge's own workspace: aster_forge_auth/test-support (listed) enables aster_forge_db/test-support.
+  const tree = parseFeatureTree([
+    "0aster_forge_db v0.1.0-beta.1 (/w/crates/aster_forge_db)",
+    "1aster_forge_db feature \"test-support\"",
+    "2aster_forge_auth feature \"test-support\" (command-line)",
+    "3aster_forge_auth feature \"fixtures\" (command-line)",
+    "2aster_forge_mail feature \"test-support\" (command-line)",
+    "2aster_forge_audit feature \"fixtures\" (command-line)",
+    "",
+  ].join("\n"));
+  const testOnly = new Set(["aster_forge_db/test-support", "aster_forge_auth/test-support", "aster_forge_mail/test-support"]);
+  assert.deepEqual(featureActivations(tree, "aster_forge_db", "0.1.0-beta.1", "test-support", testOnly).map(({ member, path }) => ({ member, path })), [
+    { member: "aster_forge_audit", path: ["aster_forge_audit/fixtures", "aster_forge_db/test-support"] },
+    { member: "aster_forge_auth", path: ["aster_forge_auth/fixtures", "aster_forge_auth/test-support", "aster_forge_db/test-support"] },
+  ]);
+  // Without the list every forwarding member feature is a shipping activation.
+  assert.deepEqual(featureActivations(tree, "aster_forge_db", "0.1.0-beta.1", "test-support").map(({ member }) => member), ["aster_forge_audit", "aster_forge_auth", "aster_forge_mail"]);
+});
+
+test("in the crate's own workspace, a listed member feature that forwards a test-only feature passes", async () => {
+  const listed = validateTestOnlyFeatureContract({
+    version: 1,
+    entries: [
+      { crate: "aster_forge_db", features: ["test-support"], since: "0.1.0" },
+      { crate: "aster_forge_auth", features: ["test-support"], since: "0.1.0" },
+    ],
+  });
+  const db: Member = { name: "aster_forge_db", manifest: "[features]\ntest-support = []\n" };
+  const auth = (features: string): Member => ({
+    name: "aster_forge_auth",
+    manifest: `[features]\n${features}\n\n[dependencies]\naster_forge_db = { path = "../aster_forge_db" }\n`,
+  });
+  const passed = await guard([db, auth('test-support = ["aster_forge_db/test-support"]')], { registry: [], guardContract: listed });
+  assert.equal(passed.outcome, "validated_test_only_features");
+  const message = await guardError(
+    [db, auth('test-support = ["aster_forge_db/test-support"]\nfixtures = ["test-support"]')],
+    { registry: [], guardContract: listed },
+  );
+  assert.match(message, /\naster_forge_auth: aster_forge_db 0\.1\.0 feature "test-support" via aster_forge_auth\/fixtures -> aster_forge_auth\/test-support -> aster_forge_db\/test-support\n/);
+  assert.match(message, /\naster_forge_auth: aster_forge_auth 0\.1\.0 feature "test-support" via aster_forge_auth\/fixtures -> aster_forge_auth\/test-support$/);
 });
 
 test("a dependency of another target platform is checked", async () => {
