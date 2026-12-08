@@ -15,10 +15,11 @@
  * feature graph of the selected workspace members with normal edges only,
  * every feature of every selected member and every target platform. Each
  * path from a listed feature to a root of that graph is an activation: the
- * root is the member (or member feature) a shipping build starts from. The
- * crate's own features selected on the command line are not activations;
- * they only occur in the crate's own workspace (AsterForge), whose tests
- * build it with them.
+ * root is the member (or member feature) a shipping build starts from.
+ * Listed features selected on the command line are not activations: they
+ * occur in AsterForge's own workspace, whose tests build with them, and a
+ * test-only feature may enable another one. The search continues past them
+ * to whatever shipping feature enables them, the listed crate's own included.
  */
 
 import { readFile } from "node:fs/promises";
@@ -259,9 +260,21 @@ export interface TestOnlyFeatureActivation {
 /**
  * The activations of `feature` of `crate` in an inverted feature graph: the
  * shortest path from each root that reaches the feature, one per member.
- * Roots that are the crate's own command-line features are not activations.
+ * The feature itself and the roots in `testOnly` (`crate/feature`, the
+ * listed features) are not activations: a test-only feature may enable
+ * another one, as `aster_forge_db/database-container-tests` enables
+ * `aster_forge_db/test-support` and AsterForge's `aster_forge_auth/test-support`
+ * enables `aster_forge_db/test-support`. The search continues past such a
+ * root, so a shipping feature that enables it, the crate's own included, is
+ * still reported.
  */
-export function featureActivations(tree: FeatureTree, crate: string, version: string, feature: string): TestOnlyFeatureActivation[] {
+export function featureActivations(
+  tree: FeatureTree,
+  crate: string,
+  version: string,
+  feature: string,
+  testOnly: ReadonlySet<string> = new Set(),
+): TestOnlyFeatureActivation[] {
   const start = `${crate} feature "${feature}"`;
   if (!tree.nodes.has(start)) return [];
   // Breadth-first, so the first path to each root is a shortest one.
@@ -275,8 +288,8 @@ export function featureActivations(tree: FeatureTree, crate: string, version: st
     // A selected member's feature is a root even when another selected
     // member also depends on it; the search continues past it.
     const root = node !== undefined && (next.size === 0 || node.commandLine);
-    const own = node?.crate === crate && node.feature !== undefined;
-    if (root && !own && !byMember.has(node.crate)) {
+    const listed = node?.feature !== undefined && (id === start || testOnly.has(node.display));
+    if (root && !listed && !byMember.has(node.crate)) {
       const path: string[] = [];
       for (let step: string | undefined = id; step !== undefined; step = previous.get(step)) path.push(tree.nodes.get(step)?.display ?? step);
       byMember.set(node.crate, { crate, version, feature, member: node.crate, path });
@@ -397,6 +410,7 @@ export async function checkTestOnlyFeatures({ manifestPath, exclude = [], contra
     throw error;
   }
   const { checked, skipped } = applicableCopies(contract, lock);
+  const testOnly = new Set(checked.flatMap((copy) => copy.features.map((name) => `${copy.crate}/${name}`)));
   const activations: TestOnlyFeatureActivation[] = [];
   for (const copy of checked) {
     const output = runCargo(cargo, dirname(manifest), [
@@ -413,7 +427,7 @@ export async function checkTestOnlyFeatures({ manifestPath, exclude = [], contra
       "--color", "never",
     ]);
     const tree = parseFeatureTree(output);
-    for (const feature of copy.features) activations.push(...featureActivations(tree, copy.crate, copy.version, feature));
+    for (const feature of copy.features) activations.push(...featureActivations(tree, copy.crate, copy.version, feature, testOnly));
   }
   if (activations.length > 0) {
     const lines = activations.map((item) => `${item.member}: ${item.crate} ${item.version} feature "${item.feature}" via ${item.path.join(" -> ")}`);
