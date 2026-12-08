@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Shared review rules (`contracts/review/rust.md`): a failure at runtime heals by itself or is refused at startup, never "until restart", and one bad input is set aside instead of stopping the rest; shared types carry no hooks for one implementation, protocol enums hold only protocol values, and function pointers come before boxed closures; compared, unique and key string columns are byte-exact on MySQL, and case-insensitive rules use a canonical key column. Each rule comes from defects found in the AsterForge 0.1.0-beta.1 round (AsterCommunity/AsterForge#455, #457, #462, #464, #468).
+- Shared review rules: where a batch write's storage reports no per-record error, inputs are validated at admission and a refused batch is held, instead of setting records aside on a guess (AsterCommunity/AsterForge#466).
 
 ## [0.1.5] - 2026-12-08
 
