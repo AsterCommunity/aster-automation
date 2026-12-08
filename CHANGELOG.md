@@ -7,12 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-08
+
 ### Added
 
 - Clippy contract entry `aster_forge_utils::time::TimeSource::now` (AsterCommunity/AsterForge#404): a time source is only implemented, and every reading goes through `aster_forge_db::clock::Clock`, which reads only after a lock (`now(&held)`, with the lock's witness) or with a named `WaitBound` (`now_unlocked`). Products get no contract-level exemption (a test fake that wraps `ManualClock` may carry `#[expect]` with a reason); AsterForge documents its own five (`Clock::read` in db, auth's JWT and login backoff seconds, the memory GCRA, the OTLP diagnostic, the config migration backup's file name). The entry is gated on `aster_forge_db` `0.1.0-beta.1`, the release that ships `Clock`. The reasons of the `chrono::Utc::now`, `chrono::Local::now` and `std::time::SystemTime::now` entries now name `aster_forge_db::clock::Clock`, and an injected `aster_forge_utils::time::TimeSource` for a crate without `aster_forge_db`, instead of the renamed `aster_forge_utils::time::Clock`; their gate stays on `aster_forge_utils` on purpose, so those crates are covered.
 - Shared review rules (`contracts/review/rust.md`): a function that takes a lock takes `&Clock` and reads after the lock, and a trait a product implements is handed durations, never a reading taken before the implementation's locks (AsterCommunity/AsterForge#404).
 - Test-only feature contract entries for `aster_forge_mail`, `aster_forge_config`, `aster_forge_tasks` and `aster_forge_runtime` `test-support`, from `0.1.0-beta.1`, the first release that has them (AsterCommunity/AsterForge#377). The mail feature adds outbox reads and a test refusal for product tests; the config feature adds a delete that bypasses the system-row protection; the tasks feature adds a scheduled task's state; the runtime feature adds a lease row as stored. All four enable `aster_forge_db/test-support`, so a release-profile build with either fails in Forge's build script too; the guard also catches dev-profile shipping builds.
-
 - Test-only feature contract entries for AsterForge's Redis container tests:
   - `aster_forge_auth` `login-backoff-redis-tests` joins the existing `0.1.0-alpha.6` entry. It shipped in the same release as the shared login backoff (AsterCommunity/AsterForge#126) and was never registered.
   - `aster_forge_middleware` `shared-rate-limit-redis-tests` is registered from `0.1.0-alpha.7`, the first release with deployment-wide rate limits (AsterCommunity/AsterForge#190).
@@ -80,7 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.0...v0.1.1
