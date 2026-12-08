@@ -344,8 +344,9 @@ test("the shipped contract is valid and sorted by introduction", async () => {
     assert.equal(entry.since, "0.1.0-beta.1");
     assert.match(entry.reason, /^entities never create tables: .*migration entries.*aster_forge_db_migration::run_product_migrations.*assert_schema_equals_entities/);
   }
-  // No direct system clock reads: every wall-clock reading goes through the injected Clock,
-  // gated on the aster_forge_utils release that ships it (AsterForge #219, #273).
+  // No direct system clock reads: utils ships the TimeSource, db the Clock every reading goes
+  // through (AsterForge #219, #273, #404). The gate stays on aster_forge_utils on purpose, so
+  // a crate without aster_forge_db (which reads an injected TimeSource) is covered too.
   const clock = shipped.entries.filter((entry) => entry.crate === "aster_forge_utils");
   assert.deepEqual(clock.map((entry) => entry.path), [
     "chrono::Utc::now",
@@ -354,7 +355,7 @@ test("the shipped contract is valid and sorted by introduction", async () => {
   ]);
   for (const entry of clock) {
     assert.equal(entry.since, "0.1.0-beta.1");
-    assert.match(entry.reason, /^read time through aster_forge_db::clock::Clock \(one handle over SystemClock in production, ManualClock in tests; now\(&held\) after a lock, now_unlocked\(WaitBound\) otherwise\)/);
+    assert.match(entry.reason, /^read time through aster_forge_db::clock::Clock \(one handle over SystemClock in production, ManualClock in tests; now\(&held\) after a lock, now_unlocked\(WaitBound\) otherwise\); a crate without aster_forge_db reads an injected aster_forge_utils::time::TimeSource/);
   }
   assert.match(item(clock, 2).reason, /for elapsed time use std::time::Instant$/);
   // They follow the aster_forge_utils lock alone: a repository below beta.1 keeps its block.
