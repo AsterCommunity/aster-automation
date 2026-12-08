@@ -36,7 +36,8 @@ Applies to `**/*.rs` in every AsterCommunity repository. A repository's own `AGE
 For anything shared across tasks, processes or nodes:
 
 - The design names the atomic primitive it relies on (atomic counter, compare-and-set, conditional update, fenced lease, set-with-TTL), and that primitive exists on every supported backend (memory and Redis; SQLite, PostgreSQL and MySQL). Flag emulation with weaker operations.
-- Time is read after a lock wait, not before it; time comes from an injected clock.
+- Time is read after a lock wait, not before it, through `aster_forge_db::clock::Clock`: `now(&held)` with the witness of the lock it follows, `now_unlocked(WaitBound)` only where no lock precedes the reading. A crate without `aster_forge_db` reads an injected `aster_forge_utils::time::TimeSource`, after its own lock where one applies. A function that takes a lock takes `&Clock` and reads after the lock; only a pure function takes the current time as a `DateTime` parameter (a stored or product-supplied time such as an `expires_at` is fine). Flag a `now: DateTime` threaded into a function that locks. Forge's documented direct `TimeSource::now` reads carry `#[expect(clippy::disallowed_methods, reason = "...")]`; flag one without it, and in a product flag any outside a test fake.
+- A trait a product implements is never handed a wall-clock reading by Forge: it receives durations (a lease length, a retry delay) and reads its own `Clock` after its locks. Flag a request type or trait method that carries a `now`, a `*_at` computed before the implementation's locks, or a method that "refreshes" such a time.
 - Locks are taken in a documented global order.
 - State keyed by user input has a TTL or eviction bound.
 - When a second flaw turns up in the same design, the primitive underneath is the likely problem. Flag another point fix.
