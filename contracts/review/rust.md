@@ -6,6 +6,7 @@ Applies to `**/*.rs` in every AsterCommunity repository. A repository's own `AGE
 
 - **Fail fast at startup.** Invalid configuration, weak or malformed keys, and schema gaps must refuse to start, with an error that names the rule that failed. Flag warn-and-continue, silent fallbacks, and "legacy leniency" on startup paths.
 - **Degrade explicitly at runtime.** When an external dependency such as Redis, the database or mail fails while the process is already running, degrade rather than hard-refuse. The caller chooses the fallback (no hidden default), the degradation is logged at `warn` and counted in a metric, and the cost is documented. Flag a runtime path that silently swallows the failure.
+- **Recover at runtime; never "until restart".** A failure while the process runs either heals by itself (retry with capped backoff, reconnect, a periodic reconcile against the source of truth) or is refused at startup. Flag a state that only a restart or a manual call clears: a writer or worker that stays blocked after one failure, a cache or subscription that stays stale after one lost message, a setting read once at startup although it can change at runtime, a partial reload that is published as complete. One bad input must not stop the processing of the others: it is set aside where an operator can find it. A component that must stop instead (strict ordering, a write that is unsafe to repeat) is chosen explicitly by the product, and the stop is visible in a snapshot or health check.
 
 ## Boundaries
 
@@ -30,6 +31,14 @@ Applies to `**/*.rs` in every AsterCommunity repository. A repository's own `AGE
 
 - Prefer builders with chained calls. Flag macros that generate impls per tuple arity (`(A,)`, `(A, B)`, …).
 - Enforce rules at the strongest layer: the compiler (newtypes, private constructors, typestate, sealed traits) before Clippy, Clippy before CI guards, CI guards before documentation. Flag a rule that is only documented when the type system could express it.
+- **Shared types carry no implementation-specific hooks.** Flag a method on a shared type that exists for one implementation (often behind `#[cfg(feature = "<one provider>")]`), and code that rewrites a value, such as an error, after it was built. Each implementation maps its own cases where the value is built, through one function it supplies.
+- **Protocol enums hold only protocol values.** An enum that mirrors a protocol (OAuth 2.0 error codes, HTTP statuses, SQLSTATEs) holds the protocol's values and `Other`. The crate's own conclusions (misconfigured, rate-limited) are separate variants of the crate's error, not values dressed up as protocol codes, and a provider's private codes are matched in that provider's mapping, not in the shared parser.
+- **Function pointers before boxed closures.** Store `fn(…) -> …` where callers pass plain functions. A `Box<dyn Fn>` needs a reason: the caller must capture state, and the API says so.
+
+## Databases
+
+- SQLite, PostgreSQL and MySQL behave the same. A string column that is compared, unique, a key or a fence is byte-exact on MySQL (`aster_forge_db_migration::ddl::binary_key`, `utf8mb4_0900_bin`; never `utf8mb4_bin`, which ignores trailing spaces). Flag a new such column without it.
+- A rule that ignores case (usernames, player names) is enforced by a canonical key column with a unique index on every backend, never by a database collation.
 
 ## Shared state and concurrency
 
