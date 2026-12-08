@@ -354,7 +354,7 @@ test("the shipped contract is valid and sorted by introduction", async () => {
   ]);
   for (const entry of clock) {
     assert.equal(entry.since, "0.1.0-beta.1");
-    assert.match(entry.reason, /^use aster_forge_utils::time::Clock \(inject it; SystemClock in production, ManualClock in tests\)/);
+    assert.match(entry.reason, /^read time through aster_forge_db::clock::Clock \(one handle over SystemClock in production, ManualClock in tests; now\(&held\) after a lock, now_unlocked\(WaitBound\) otherwise\)/);
   }
   assert.match(item(clock, 2).reason, /for elapsed time use std::time::Instant$/);
   // They follow the aster_forge_utils lock alone: a repository below beta.1 keeps its block.
@@ -366,6 +366,15 @@ test("the shipped contract is valid and sorted by introduction", async () => {
   assert.ok(before.every((path) => !clockPaths.includes(path)));
   assert.deepEqual(shippedRequired({ aster_forge_utils: "0.1.0-beta.1" }), clockPaths);
   assert.deepEqual(shippedRequired({ aster_forge_utils: "local" }), clockPaths);
+  // A TimeSource is only implemented: time is read through aster_forge_db::clock::Clock, which
+  // takes a lock witness (AsterForge #404). Gated on the aster_forge_db release that ships it.
+  const source = shipped.entries.filter((entry) => entry.path === "aster_forge_utils::time::TimeSource::now");
+  assert.equal(source.length, 1);
+  assert.equal(item(source, 0).crate, "aster_forge_db");
+  assert.equal(item(source, 0).since, "0.1.0-beta.1");
+  assert.match(item(source, 0).reason, /^a TimeSource is only implemented: read time through aster_forge_db::clock::Clock, with now\(&held\) after a lock/);
+  assert.ok(!shippedRequired({ aster_forge_db: "0.1.0-alpha.7" }).includes("aster_forge_utils::time::TimeSource::now"));
+  assert.ok(shippedRequired({ aster_forge_db: "0.1.0-beta.1" }).includes("aster_forge_utils::time::TimeSource::now"));
   // SQL text goes through aster_forge_db::ExecuteSql, which the query metrics see (AsterForge #191),
   // gated on the aster_forge_db release that ships it: a repository on alpha.6 keeps its block.
   const unprepared = shipped.entries.filter((entry) => entry.path === "sea_orm::ConnectionTrait::execute_unprepared");
