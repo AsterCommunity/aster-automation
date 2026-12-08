@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-08
+
+### Fixed
+
+- Test-only feature guard (#35): a listed test-only feature that enables another one is no longer reported as a shipping build. AsterForge's `aster_forge_auth`, `aster_forge_config`, `aster_forge_db_migration`, `aster_forge_mail`, `aster_forge_runtime` and `aster_forge_tasks` `test-support` features each enable `aster_forge_db/test-support`, and all of them are listed, yet AsterForge's `validate-repository` failed on every one. The search continues past a listed feature, so a shipping feature that enables it still fails. The old exemption for the checked crate's own features is replaced by the same rule, so an unlisted feature of a listed crate that enables one of its test-only features (for example `aster_forge_db/fixtures = ["test-support"]`) is now reported.
+
 ## [0.1.4] - 2026-12-08
 
 ### Added
@@ -81,7 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.1...v0.1.2
