@@ -3,7 +3,7 @@
   "crate": "aster_forge_db",
   "entries": [
     { "path": "sea_orm::TransactionTrait::begin", "reason": "use aster_forge_db::transaction::{with_transaction, with_effects, begin}", "since": "0.1.0-alpha.6" },
-    { "path": "sea_orm::TransactionTrait::begin_with_config", "reason": "use aster_forge_db::transaction::{with_read_snapshot, begin_read_snapshot}", "since": "0.1.0-alpha.6" },
+    { "path": "sea_orm::TransactionTrait::begin_with_config", "reason": "use aster_forge_db::transaction::with_read_snapshot (begin_read_snapshot is crate-private since AsterCommunity/AsterForge#611)", "since": "0.1.0-alpha.6" },
     { "path": "sea_orm::TransactionTrait::begin_with_options", "reason": "use aster_forge_db::transaction::{with_transaction, with_read_snapshot}", "since": "0.1.0-alpha.6" },
     { "path": "sea_orm::TransactionTrait::transaction", "reason": "use aster_forge_db::transaction::{with_transaction, with_effects}", "since": "0.1.0-alpha.6" },
     { "path": "sea_orm::TransactionTrait::transaction_with_config", "reason": "use aster_forge_db::transaction::{with_transaction, with_read_snapshot}", "since": "0.1.0-alpha.6" },
@@ -27,6 +27,15 @@
     { "path": "chrono::Local::now", "reason": "read time through aster_forge_db::clock::Clock (one handle over SystemClock in production, ManualClock in tests; now(&held) after a lock, now_unlocked(WaitBound) otherwise); a crate without aster_forge_db reads an injected aster_forge_utils::time::TimeSource (after its own lock where one applies)", "crate": "aster_forge_utils", "since": "0.1.0-beta.1" },
     { "path": "std::time::SystemTime::now", "reason": "read time through aster_forge_db::clock::Clock (one handle over SystemClock in production, ManualClock in tests; now(&held) after a lock, now_unlocked(WaitBound) otherwise); a crate without aster_forge_db reads an injected aster_forge_utils::time::TimeSource (after its own lock where one applies); for elapsed time use std::time::Instant", "crate": "aster_forge_utils", "since": "0.1.0-beta.1" },
     { "path": "aster_forge_utils::time::TimeSource::now", "reason": "a TimeSource is only implemented: read time through aster_forge_db::clock::Clock, with now(&held) after a lock and now_unlocked(WaitBound) where no lock precedes the reading (AsterForge #404)", "since": "0.1.0-beta.1" },
-    { "path": "sea_orm::ConnectionTrait::execute_unprepared", "reason": "skips the SeaORM metric callback, so the statement is missing from db.client.* metrics; use aster_forge_db::ExecuteSql::execute_sql, or execute_unprepared_sql (records into the recorder it is given) for what the prepared-statement protocol refuses", "since": "0.1.0-beta.1" }
+    { "path": "sea_orm::ConnectionTrait::execute_unprepared", "reason": "skips the SeaORM metric callback, so the statement is missing from db.client.* metrics; use aster_forge_db::ExecuteSql::execute_sql, or execute_unprepared_sql (records into the recorder it is given) for what the prepared-statement protocol refuses", "since": "0.1.0-beta.1" },
+    { "path": "sea_orm::QuerySelect::lock", "reason": "use aster_forge_db::lock::LockingSelect: a lock clause here has no transaction and no witness (AsterCommunity/AsterForge#622)", "since": "0.1.0-beta.1" },
+    { "path": "sea_orm::QuerySelect::lock_shared", "reason": "use aster_forge_db::lock::LockingSelect::one_for_share / all_for_share (AsterCommunity/AsterForge#622)", "since": "0.1.0-beta.1" },
+    { "path": "sea_orm::QuerySelect::lock_with_behavior", "reason": "use aster_forge_db::lock::LockingSelect::one_for_update_skip_locked / all_for_update_skip_locked (AsterCommunity/AsterForge#622)", "since": "0.1.0-beta.1" },
+    { "path": "sea_orm::sea_query::SelectStatement::lock", "reason": "use aster_forge_db::lock::LockingSelect; a raw statement with no entity carries an #[expect] naming its transaction and lock order (AsterCommunity/AsterForge#622)", "since": "0.1.0-beta.1" },
+    { "path": "sea_orm::sea_query::SelectStatement::lock_shared", "reason": "use aster_forge_db::lock::LockingSelect::one_for_share / all_for_share (AsterCommunity/AsterForge#622)", "since": "0.1.0-beta.1" },
+    { "path": "sea_orm::sea_query::SelectStatement::lock_exclusive", "reason": "use aster_forge_db::lock::LockingSelect (AsterCommunity/AsterForge#622)", "since": "0.1.0-beta.1" },
+    { "path": "sea_orm::sea_query::SelectStatement::lock_with_behavior", "reason": "use aster_forge_db::lock::LockingSelect::one_for_update_skip_locked / all_for_update_skip_locked (AsterCommunity/AsterForge#622)", "since": "0.1.0-beta.1" },
+    { "path": "sea_orm::sea_query::SelectStatement::lock_with_tables", "reason": "use aster_forge_db::lock::LockingSelect (AsterCommunity/AsterForge#622)", "since": "0.1.0-beta.1" },
+    { "path": "sea_orm::sea_query::SelectStatement::lock_with_tables_behavior", "reason": "use aster_forge_db::lock::LockingSelect (AsterCommunity/AsterForge#622)", "since": "0.1.0-beta.1" }
   ]
 }
