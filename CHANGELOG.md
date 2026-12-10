@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-11
+
 ### Changed
 
 - Workspace lint floor: `clippy::arithmetic_side_effects`, `clippy::indexing_slicing` and `clippy::string_slice` are `deny` (AsterCommunity/AsterForge#679). An index out of range, a string sliced inside a UTF-8 character and an overflow all panic, and an overflow in a release build (overflow checks off) wraps silently instead; AsterForge's `AdminBatch::set_allowed` (in review) could panic on an index out of range passed through a public API. A repository meets the floor before it moves its pin to this release; the README's workspace lint floor section says how test code meets it. The floor is now what a repository meets before taking a release that raised it, not what every repository already met.
@@ -99,7 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.3...v0.1.4
