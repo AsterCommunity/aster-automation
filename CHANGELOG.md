@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Workspace lint floor: `clippy::arithmetic_side_effects`, `clippy::indexing_slicing` and `clippy::string_slice` are `deny` (AsterCommunity/AsterForge#679). An index out of range, a string sliced inside a UTF-8 character and an overflow all panic, and an overflow in a release build (overflow checks off) wraps silently instead; AsterForge's `AdminBatch::set_allowed` (in review) could panic on an index out of range passed through a public API. A repository meets the floor before it moves its pin to this release; the README's workspace lint floor section says how test code meets it. The floor is now what a repository meets before taking a release that raised it, not what every repository already met.
+
 ## [0.1.6] - 2026-12-11
 
 ### Added

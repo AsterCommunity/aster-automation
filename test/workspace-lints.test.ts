@@ -73,7 +73,7 @@ function readError(manifest: string): string {
   return message;
 }
 
-test("the bundled floor is what every Rust repository already meets, without pedantic", async () => {
+test("the bundled floor is the organization minimum, without pedantic", async () => {
   const bundled = await loadWorkspaceLintContract();
   assert.deepEqual(bundled.lints, {
     rust: { unsafe_code: "deny", unsafe_op_in_unsafe_fn: "deny", missing_docs: "warn" },
@@ -84,6 +84,9 @@ test("the bundled floor is what every Rust repository already meets, without ped
       cast_sign_loss: "deny",
       undocumented_unsafe_blocks: "deny",
       multiple_unsafe_ops_per_block: "deny",
+      arithmetic_side_effects: "deny",
+      indexing_slicing: "deny",
+      string_slice: "deny",
     },
   });
 });

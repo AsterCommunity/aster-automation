@@ -169,14 +169,15 @@ The guard runs cargo, so the job needs a Rust toolchain on `PATH` (GitHub-hosted
 
 ### Workspace lint floor
 
-Each repository writes its own `[workspace.lints]` in the root `Cargo.toml`, and members inherit them with `[lints] workspace = true`. [`contracts/workspace-lints.json`](contracts/workspace-lints.json) is the organization floor: the minimum level of each lint, by tool, that every repository already meets:
+Each repository writes its own `[workspace.lints]` in the root `Cargo.toml`, and members inherit them with `[lints] workspace = true`. [`contracts/workspace-lints.json`](contracts/workspace-lints.json) is the organization floor: the minimum level of each lint, by tool, that a repository meets before it moves its pin to a release that raised the floor:
 
 ```json
 "rust": { "unsafe_code": "deny", "unsafe_op_in_unsafe_fn": "deny", "missing_docs": "warn" },
 "clippy": {
   "allow_attributes": "deny", "allow_attributes_without_reason": "deny",
   "cast_possible_truncation": "deny", "cast_sign_loss": "deny",
-  "undocumented_unsafe_blocks": "deny", "multiple_unsafe_ops_per_block": "deny"
+  "undocumented_unsafe_blocks": "deny", "multiple_unsafe_ops_per_block": "deny",
+  "arithmetic_side_effects": "deny", "indexing_slicing": "deny", "string_slice": "deny"
 }
 ```
 
@@ -193,6 +194,8 @@ Cargo.toml [workspace.lints] is below the AsterCommunity lint floor (...); a rep
 [workspace.lints.rust] unsafe_code is "warn"; raise it to "deny" or stricter
 [workspace.lints.clippy] cast_sign_loss is missing; add cast_sign_loss = "deny" or stricter
 ```
+
+Test code meets the floor too, since Cargo applies `[workspace.lints]` to every target. `allow-indexing-slicing-in-tests = true` in `clippy.toml` exempts `#[test]` functions and `#[cfg(test)]` modules from `indexing_slicing`; `arithmetic_side_effects` and `string_slice` have no such option, and helpers in an integration test (`tests/*.rs`, `tests/common/`) are not exempt either. Where test code needs them, put `#![expect(clippy::arithmetic_side_effects, reason = "...")]` (and the others) on that test module or integration test crate: an overflow or a bad index there panics, which fails the test, the outcome a test wants. Production code takes `checked_`, `saturating_` or `wrapping_` arithmetic chosen for each site, `get`, iterators or pattern matching for indexing, and `char_indices`, `split_at_checked` or `get` for string slices.
 
 There is no sync step: the lint tables stay hand-written, and only the floor is enforced. The manifest is parsed as TOML (see [Pinned code is executed code](docs/migration.md#pinned-code-is-executed-code)), so any spelling TOML allows is read the same way: `name = "level"` or `name = { level = "level", priority = N }` in the tool's table, `lints.rust.unsafe_code = …` in `[workspace]`, an inline tool table in `[workspace.lints]`, `unsafe_code.level = …` or a `[workspace.lints.rust.unsafe_code]` table. Only the level is read; Cargo validates `priority` and the other keys. A lint without a level, an unknown level and a manifest that is not valid TOML (a table or key defined twice included) fail validation instead of being read as missing. A group set to a lower level at a higher priority than a floor lint it contains (`pedantic = { level = "allow", priority = 1 }`) would still weaken that lint; the check does not resolve group membership, so review such entries.
 
