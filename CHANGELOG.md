@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-11
+
 ### Added
 
 - Clippy contract entries for the rest of the row-lock family (AsterCommunity/AsterForge#622), gated on `aster_forge_db` `0.1.0-beta.1`: sea-orm `QuerySelect::{lock, lock_shared, lock_with_behavior}` and sea-query `SelectStatement::{lock, lock_shared, lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`. A lock clause outside `aster_forge_db::lock::LockingSelect` needs no transaction and yields no witness, so it can run on a pool, where the lock ends with its statement; `LockingSelect` gains skip-locked and shared forms in that release.
@@ -93,7 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.2...v0.1.3
