@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Clippy contract entries for the rest of the row-lock family (AsterCommunity/AsterForge#622), gated on `aster_forge_db` `0.1.0-beta.1`: sea-orm `QuerySelect::{lock, lock_shared, lock_with_behavior}` and sea-query `SelectStatement::{lock, lock_shared, lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`. A lock clause outside `aster_forge_db::lock::LockingSelect` needs no transaction and yields no witness, so it can run on a pool, where the lock ends with its statement; `LockingSelect` gains skip-locked and shared forms in that release.
 - Shared review rules (`contracts/review/rust.md`): a failure at runtime heals by itself or is refused at startup, never "until restart", and one bad input is set aside instead of stopping the rest; shared types carry no hooks for one implementation, protocol enums hold only protocol values, and function pointers come before boxed closures; compared, unique and key string columns are byte-exact on MySQL, and case-insensitive rules use a canonical key column. Each rule comes from defects found in the AsterForge 0.1.0-beta.1 round (AsterCommunity/AsterForge#455, #457, #462, #464, #468).
 - Shared review rules: where a batch write's storage reports no per-record error, inputs are validated at admission and a refused batch is held, instead of setting records aside on a guess (AsterCommunity/AsterForge#466).
 
