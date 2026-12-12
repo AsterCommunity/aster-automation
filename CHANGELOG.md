@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Clippy contract entries for sea-query's raw column type builders (AsterCommunity/AsterForge#713), gated on `aster_forge_db_migration` `0.1.0-beta.1`: `ColumnDef::{text, string, string_len, char, char_len, json, json_binary}`. Each names the `aster_forge_db_migration::ddl` helper that replaces it (`short_text`, `large_text`, `binary_key`), and the helpers state their size and content limits per backend. A plain `text` holds at most 64 KiB on MySQL, and strict mode fails a longer write; a JSON column becomes `large_text` (`mediumtext` on MySQL). A shipped migration that must keep its raw types opts out with a file-level `#![expect(clippy::disallowed_methods, reason = "...")]`.
+- Shared review rules (`contracts/review/rust.md`):
+  - A column's type comes from a `ddl` helper.
+  - On MySQL, "lock-read, then insert if absent" deadlocks through gap locks, so use an upsert or a separate short transaction with deadlock retry (AsterCommunity/AsterForge#713, found in #710).
+
 ## [0.1.7] - 2026-12-11
 
 ### Changed
