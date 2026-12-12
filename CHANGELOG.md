@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-12
+
 ### Added
 
 - Clippy contract entries for sea-query's raw column type builders (AsterCommunity/AsterForge#713), gated on `aster_forge_db_migration` `0.1.0-beta.1`: `ColumnDef::{text, string, string_len, char, char_len, json, json_binary}`. Each names the `aster_forge_db_migration::ddl` helper that replaces it (`short_text`, `large_text`, `binary_key`), and the helpers state their size and content limits per backend. A plain `text` holds at most 64 KiB on MySQL, and strict mode fails a longer write; a JSON column becomes `large_text` (`mediumtext` on MySQL). A shipped migration that must keep its raw types opts out with a file-level `#![expect(clippy::disallowed_methods, reason = "...")]`.
@@ -109,7 +111,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.4...v0.1.5
