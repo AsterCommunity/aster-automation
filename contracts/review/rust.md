@@ -39,6 +39,8 @@ Applies to `**/*.rs` in every AsterCommunity repository. A repository's own `AGE
 
 - SQLite, PostgreSQL and MySQL behave the same. A string column that is compared, unique, a key or a fence is byte-exact on MySQL (`aster_forge_db_migration::ddl::binary_key`, `utf8mb4_0900_bin`; never `utf8mb4_bin`, which ignores trailing spaces). Flag a new such column without it.
 - A rule that ignores case (usernames, player names) is enforced by a canonical key column with a unique index on every backend, never by a database collation.
+- A column's type comes from an `aster_forge_db_migration::ddl` helper (`short_text`, `large_text`, `binary_key`, `timestamp`), which states its size and content limits per backend; Clippy refuses `ColumnDef`'s raw type builders. A raw type built through `ColumnDef::new_with_type` or `custom` outside those helpers needs a stated reason; flag one without it.
+- On MySQL, a locking read of a key that may not exist takes a gap lock, and two transactions that each "lock-read, then insert if absent" the same range deadlock. Flag that shape: use an upsert (`aster_forge_db::lock::ensure_locked`, `insert_locked`), or ensure the row in a separate short transaction, and run the locking transaction with deadlock retry.
 
 ## Shared state and concurrency
 
