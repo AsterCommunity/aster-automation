@@ -1,6 +1,6 @@
 {
   "name": "@astercommunity/automation",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "Deterministic GitHub PR and CI lifecycle automation for AsterCommunity repositories",
   "type": "module",
