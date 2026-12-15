@@ -356,8 +356,8 @@ export function locateManagedBlock(lines: readonly string[], declared: boolean):
   return { arrayStart, arrayEnd, begin, end };
 }
 
-// A missing file is a valid state (no Cargo.lock, no clippy.toml yet).
-async function readOptional(path: string): Promise<string | undefined> {
+/** A file's text, or undefined when it does not exist (no Cargo.lock, no clippy.toml yet). */
+export async function readOptional(path: string): Promise<string | undefined> {
   try {
     return await readFile(path, "utf8");
   } catch (error) {

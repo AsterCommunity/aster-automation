@@ -61,6 +61,35 @@ test("testOnlyFeatureGuard takes an optional repository-relative manifest and un
   assert.throws(() => validateConfig(withGuard({ exclude: ["a", "a"] })), /testOnlyFeatureGuard\.exclude must be unique/);
 });
 
+test("clockReadingGuard requires path patterns and reasoned allowances, and rejects unknown fields", () => {
+  const withGuard = (guard: unknown) => ({ ...config, clockReadingGuard: guard });
+  const allowance = { path: "src/claim.rs", function: "claim", rule: "G1", reason: "SKIP LOCKED: nothing waits behind the reading" };
+  const full = {
+    paths: ["src/**/*.rs"],
+    transactionTypes: ["AuthTxn"],
+    lockFunctions: ["lock_*", "*_locked"],
+    nowParameters: ["at"],
+    allow: [allowance],
+  };
+  assert.deepEqual(validateConfig(withGuard(full)).clockReadingGuard, full);
+  assert.deepEqual(validateConfig(withGuard({ paths: ["src/**/*.rs"] })).clockReadingGuard, { paths: ["src/**/*.rs"] });
+  assert.throws(() => validateConfig(withGuard([])), /clockReadingGuard must be an object/);
+  assert.throws(() => validateConfig(withGuard({ paths: [] })), /clockReadingGuard\.paths must list at least one pattern/);
+  assert.throws(() => validateConfig(withGuard({ paths: ["src/**/*.rs"], allowlist: [] })), /clockReadingGuard has unknown fields: allowlist/);
+  assert.throws(() => validateConfig(withGuard({ paths: ["src/**/*.rs"], transactionTypes: ["Auth Txn"] })), /clockReadingGuard\.transactionTypes entry Auth Txn is not a type name/);
+  assert.throws(() => validateConfig(withGuard({ paths: ["src/**/*.rs"], lockFunctions: ["*"] })), /clockReadingGuard\.lockFunctions entry \* is not a function name glob/);
+  assert.throws(() => validateConfig(withGuard({ paths: ["src/**/*.rs"], lockFunctions: ["lock_*", "lock_*"] })), /clockReadingGuard\.lockFunctions must be unique/);
+  assert.throws(() => validateConfig(withGuard({ paths: ["src/**/*.rs"], nowParameters: ["Now"] })), /clockReadingGuard\.nowParameters entry Now is not a parameter name/);
+  const allow = (entry: unknown) => withGuard({ paths: ["src/**/*.rs"], allow: [entry] });
+  assert.throws(() => validateConfig(allow({ ...allowance, reason: "  " })), /clockReadingGuard\.allow\[0\]\.reason must give the reason the reading is correct/);
+  assert.throws(() => validateConfig(allow({ path: "src/claim.rs", function: "claim", rule: "G1" })), /clockReadingGuard\.allow\[0\]\.reason must give the reason/);
+  assert.throws(() => validateConfig(allow({ ...allowance, rule: "G4" })), /clockReadingGuard\.allow\[0\]\.rule must be one of G1, G2, G3/);
+  assert.throws(() => validateConfig(allow({ ...allowance, function: "Store::claim" })), /clockReadingGuard\.allow\[0\]\.function must be a function name/);
+  assert.throws(() => validateConfig(allow({ ...allowance, path: "../claim.rs" })), /clockReadingGuard\.allow\[0\]\.path must be repository-relative/);
+  assert.throws(() => validateConfig(allow({ ...allowance, line: 3 })), /clockReadingGuard\.allow\[0\] has unknown fields: line/);
+  assert.throws(() => validateConfig(withGuard({ paths: ["src/**/*.rs"], allow: [allowance, { ...allowance, reason: "again" }] })), /clockReadingGuard\.allow lists src\/claim\.rs claim G1 twice/);
+});
+
 test("messageClassificationGuard requires repository-relative path patterns", () => {
   const withGuard = (guard: unknown) => ({ ...config, messageClassificationGuard: guard });
   assert.deepEqual(validateConfig(withGuard({ paths: ["src/**/*.rs"] })).messageClassificationGuard?.paths, ["src/**/*.rs"]);

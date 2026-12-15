@@ -8,9 +8,10 @@
  * or a release tag, see {@link automationPinIssue}), every
  * configured path pattern to match a tracked file, and (when configured) the
  * clippy contract block to be in sync, the configured Rust files to pass the
- * message-classification guard, the shipping workspace members to enable
- * no test-only feature and the root manifest to meet the workspace lint
- * floor.
+ * message-classification guard and (once the repository locks the
+ * `aster_forge_db` release it applies to) the clock reading guard, the
+ * shipping workspace members to enable no test-only feature and the root
+ * manifest to meet the workspace lint floor.
  */
 
 import { readdir, readFile } from "node:fs/promises";
@@ -19,6 +20,8 @@ import { join } from "node:path";
 
 import { deadPathPatterns } from "./automation-core.ts";
 import { validateClippyContractFile } from "./clippy-contract.ts";
+import { validateClockReadings } from "./clock-readings.ts";
+import type { ClockReadingValidation } from "./clock-readings.ts";
 import type { ClippyValidation } from "./clippy-contract.ts";
 import type { AutomationConfig } from "./config.ts";
 import { errorMessage } from "./github-client.ts";
@@ -56,6 +59,7 @@ export interface RepositoryContractResult {
   deadPathPatterns: number;
   clippyContract: ClippyValidation | null;
   messageClassification: MessageClassificationValidation | null;
+  clockReadings: ClockReadingValidation | null;
   testOnlyFeatures: TestOnlyFeatureValidation | null;
   workspaceLintFloor: WorkspaceLintValidation | null;
 }
@@ -217,6 +221,15 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
   const messageClassification = config.messageClassificationGuard
     ? await validateMessageClassification({ workspace, patterns: config.messageClassificationGuard.paths, trackedFiles })
     : null;
+  const clockReadings = config.clockReadingGuard
+    ? await validateClockReadings({
+      workspace,
+      patterns: config.clockReadingGuard.paths,
+      trackedFiles,
+      vocabulary: config.clockReadingGuard,
+      allow: config.clockReadingGuard.allow,
+    })
+    : null;
   const testOnlyFeatures = config.testOnlyFeatureGuard
     ? await checkTestOnlyFeatures({
       manifestPath: join(workspace, config.testOnlyFeatureGuard.manifestPath ?? "Cargo.toml"),
@@ -234,6 +247,7 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
     deadPathPatterns: dead.length,
     clippyContract: clippy,
     messageClassification,
+    clockReadings,
     testOnlyFeatures,
     workspaceLintFloor,
   };

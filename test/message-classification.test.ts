@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isTestPath, messageClassificationProblems, sanitizeRust, scanRustFiles } from "../src/message-classification.ts";
+import { messageClassificationProblems, scanRustFiles } from "../src/message-classification.ts";
 import type { MessageClassificationReport } from "../src/message-classification.ts";
+import { isTestPath, sanitizeRust } from "../src/rust-source.ts";
 
 function scan(source: string, path = "src/lib.rs"): MessageClassificationReport {
   return scanRustFiles([{ path, source }]);
