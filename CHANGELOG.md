@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The reason text of the `sea_orm::Schema` / `SchemaBuilder` clippy contract entries names `aster_forge_db_migration::testing::assert_schema_equals_entities`, the module Forge ships (RFC 0004 naming), instead of `test_support`, which doesn't exist (#40). Only the reason text changes; a repository picks it up at its next contract sync.
+
 ## [0.1.8] - 2026-12-12
 
 ### Added
