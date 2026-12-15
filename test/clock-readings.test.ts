@@ -330,6 +330,64 @@ async fn derived<S>(state: &S) -> Result<()> {
   assert.deepEqual(found(report), ["7 G3 derived"]);
 });
 
+test("G3: paths, pattern bindings, macro arguments and bindings in another block are not uses of the reading", () => {
+  const inside = [
+    "let started = Instant::now();",
+    "let (now, rows) = load(txn).await?; write(txn, now).await?;",
+    "if let Some(now) = load(txn).await? { write(txn, now).await?; }",
+    "let stamps: Vec<_> = rows.iter().map(|now| now.at).collect();",
+    "for now in stamps { write(txn, now).await?; }",
+    "match load(txn).await? { Some(now) => write(txn, now).await?, None => {} }",
+    "tracing::debug!(now = 3, \"retry\");",
+  ];
+  for (const line of inside) {
+    const source = `async fn f(db: &Db, clock: &Clock) -> Result<()> {\n    let now = clock.now_unlocked(WaitBound::NoLock)?;\n    log(now);\n    db.with_transaction(|txn| Box::pin(async move {\n        ${line}\n        Ok(())\n    })).await\n}\n`;
+    assert.deepEqual(found(scan(source)), [], line);
+  }
+  assert.deepEqual(found(scan(String.raw`
+async fn block(db: &Db, clock: &Clock, now: Other) -> Result<()> {
+    {
+        let now = clock.now_unlocked(WaitBound::NoLock)?;
+        log(now);
+    }
+    db.with_transaction(|txn| Box::pin(async move { write(txn, now).await })).await
+}
+async fn spawned(db: &Db, clock: &Clock, now: Other) -> Result<()> {
+    tokio::spawn(async move { let now = clock.now_unlocked(WaitBound::NoLock); log(now); });
+    db.with_transaction(|txn| Box::pin(async move { write(txn, now).await })).await
+}
+`)), []);
+});
+
+test("G1: a transaction named only inside a closure signature or an associated type is not a transaction parameter", () => {
+  assert.deepEqual(found(scan(String.raw`
+async fn runner<F, T>(db: &Db, clock: &Clock, f: F) -> T where F: FnOnce(&DatabaseTransaction) -> T { clock.now_unlocked(WaitBound::NoLock); }
+async fn runner_impl(db: &Db, clock: &Clock, f: impl FnOnce(&DatabaseTransaction) -> u8) { clock.now_unlocked(WaitBound::NoLock); }
+fn associated<S>(store: &S, clock: &Clock) where S: Store<Txn = DatabaseTransaction> { clock.now_unlocked(WaitBound::NoLock); }
+async fn bounded<'a, C>(db: &'a mut C, clock: &Clock) where C: ?Sized + Send + InTransaction { clock.now_unlocked(WaitBound::NoLock); }
+async fn boxed(txn: &mut dyn InTransaction, clock: &Clock) { clock.now_unlocked(WaitBound::NoLock); }
+`)), ["5 G1 bounded", "6 G1 boxed"]);
+});
+
+test("G2: names that merely contain for_update, and SKIP LOCKED by argument, are not locks", () => {
+  assert.deepEqual(found(scan(String.raw`
+async fn update_user(txn: &impl InTransaction, now: DateTime<Utc>, input: In) { input.validate_for_update()?; write(txn, now).await; }
+async fn poll(now: DateTime<Utc>) { client.check_for_updates().await; }
+async fn open(now: DateTime<Utc>) { File::open_for_update(path)?; }
+async fn dispatch(txn: &impl InTransaction, now: DateTime<Utc>) {
+    Entity::find().lock_with_behavior(LockType::Update, LockBehavior::SkipLocked).one(txn).await;
+}
+`)), []);
+});
+
+test("closure forms: move without a space, a turbofish in an expression body, and look-alike runner names", () => {
+  assert.deepEqual(found(scan(String.raw`
+async fn spaced(db: &Db, clock: &Clock) { with_transaction(db, move|txn| write(txn, clock.now_unlocked(WaitBound::NoLock))).await; }
+async fn turbofish(db: &Db, clock: &Clock) { with_transaction(db, |txn| write::<A, B>(txn, clock.now_unlocked(WaitBound::NoLock))).await; }
+async fn outbox(db: &Db, clock: &Clock) { with_transactional_outbox(db, |txn| write(txn, clock.now_unlocked(WaitBound::NoLock))).await; }
+`)), ["2 G1 spaced", "3 G1 turbofish"]);
+});
+
 // ---------------------------------------------------------------------------
 // Test code
 

@@ -126,7 +126,7 @@ A wall-clock reading dates the write it is stored with. Taken before a lock wait
 "clockReadingGuard": {
   "paths": ["src/**/*.rs", "crates/*/src/**/*.rs"],
   "transactionTypes": ["AuthTxn"],
-  "lockFunctions": ["lock_*", "*_locked"],
+  "lockFunctions": ["lock_by_id", "find_by_id_locked"],
   "nowParameters": ["at"],
   "allow": [
     {
@@ -139,13 +139,13 @@ A wall-clock reading dates the write it is stored with. Taken before a lock wait
 }
 ```
 
-The guard applies once `Cargo.lock` locks `aster_forge_db` `0.1.0-beta.1` or later (the oldest registry copy decides, as for the clippy contract) or the repository is AsterForge's own workspace; before that, `validate-repository` reports the gate and scans nothing. Every pattern in `paths` must match a tracked Rust file either way. `transactionTypes`, `lockFunctions` and `nowParameters` add the repository's own names to the built-in ones; all three are optional.
+The guard applies once `Cargo.lock` locks `aster_forge_db` `0.1.0-beta.1` or later (the oldest registry copy decides, as for the clippy contract), or has a copy without a `source` (AsterForge's own workspace, a path dependency or a `[patch]` to a local checkout); before that, `validate-repository` reports the gate and scans nothing. Every pattern in `paths` must match a tracked Rust file either way. `transactionTypes`, `lockFunctions` and `nowParameters` add the repository's own names to the built-in ones; all three are optional. `lockFunctions` are globs over the function name (`*` for any run of characters); list only helpers that take a lock. In Forge's naming a `*_locked` helper such as `update_locked` usually works under a lock its caller already holds, so a `*_locked` glob reports every function that receives `now` and calls one. Product lock helpers are opt-in, not built in as the issue first proposed, for that reason.
 
 | Rule | Finding | Built-in names |
 | --- | --- | --- |
-| G1 | `.now_unlocked(` (or `Clock::now_unlocked(`) in transaction code: in a function with a transaction parameter, inside a closure passed to a `with_transaction*` call, or after `begin_write(` and before the next `commit(` / `rollback(` in the same function | a parameter type naming `InTransaction` or `DatabaseTransaction` (`&impl InTransaction`, `&DatabaseTransaction`, `&C` with `C: InTransaction` in the generics or the `where` clause) |
-| G2 | a function with a `DateTime<Utc>` parameter named `now` (path-qualified types included) whose body calls a lock-family function: a function that takes a lock takes the clock and reads after the lock | `*_for_update*` (`one_for_update`, `all_for_update`, `touch_one_for_update`), `*_for_share`, `ensure_locked`, `insert_locked`; a name containing `skip_locked` never waits and is not one |
-| G3 | a `let` bound from `now_unlocked(` and used inside a later `with_transaction*` closure of the same function: a reading taken before the transaction, reused by every retry | |
+| G1 | `.now_unlocked(` (or `Clock::now_unlocked(`) in transaction code: in a function with a transaction parameter, inside a closure passed to a `with_transaction` / `with_transaction_*` call, or after `begin_write(` and before the next `commit(` / `rollback(` in the same function | a parameter whose type is `InTransaction` or `DatabaseTransaction` at its head, after `&`, a lifetime, `mut`, `impl` or `dyn` (`&impl InTransaction`, `&sea_orm::DatabaseTransaction`, `&mut dyn InTransaction`), or a generic bounded by one in the generics or the `where` clause (`C: Send + InTransaction`); a name only inside a closure signature (`FnOnce(&DatabaseTransaction)`) or generic arguments (`Store<Txn = DatabaseTransaction>`) is not one |
+| G2 | a function with a `DateTime<Utc>` parameter named `now` (path-qualified types included) whose body calls a lock-family function: a function that takes a lock takes the clock and reads after the lock | Forge's lock family by exact name: `one_for_update`, `all_for_update`, `touch_one_for_update`, `one_for_share`, `all_for_share`, `ensure_locked`, `insert_locked`; a call whose name or arguments say `skip_locked` / `SkipLocked` never waits and is not one |
+| G3 | a `let` bound from `now_unlocked(` and used inside a later `with_transaction` / `with_transaction_*` closure in the binding's block: a reading taken before the transaction, reused by every retry | |
 
 Each finding names the file, the line, the rule, what made it one and the innermost enclosing function. The scanner shares the message classification guard's lexer, so comments and the contents of string literals never match, and it skips test code exactly as that guard does: test paths, `#![cfg(test)]` files, test-only items and files only test code declares. A `#[cfg(any(test, feature = "testing"))]` module, such as a crate's `testing` feature module, is production code and is scanned.
 
@@ -153,8 +153,8 @@ Precision comes before recall, because every false positive costs each product a
 
 - A value derived from a reading (`let cutoff = now - retention;`) is not followed into the closure, and neither is a reading captured by a closure stored in a variable before the transaction call or passed through a helper function.
 - A parameter or binding renamed on the way (`let at = now;`) is not followed, and G2 only knows the names in `nowParameters`; a `&DateTime<Utc>` or `Option<DateTime<Utc>>` parameter is not a reading.
-- A transaction reached through a type the guard does not know (a `ConnectionTrait` generic, a struct field, an alias missing from `transactionTypes`) is not transaction code, and a lock taken through a helper whose name matches no glob is not a lock.
-- G3 stops following a binding at a later `let` of the same name before the closure (even one in an inner block), and inside the closure at a parameter or a `let` of that name.
+- A transaction reached through a type the guard does not know (a `ConnectionTrait` generic, a struct field, an `impl` block's generic, a wrapper such as `Option<&DatabaseTransaction>`, an alias missing from `transactionTypes`) is not transaction code, and a lock taken through a helper whose name matches no glob is not a lock.
+- G3 reads scope from the text: the binding counts until the end of its block or the next place the name is bound in a pattern (`let`, `if let`, a closure parameter, `for`, a `match` arm), and inside the closure until such a binding there. The binding check is broad (a `| now |` in a boolean expression counts), which can only drop a finding. Paths (`Instant::now()`), fields, struct field labels and `name = …` (an assignment or a macro's named argument) are not uses.
 - G1 counts a `begin_write(` region up to the next `commit(` or `rollback(` call in the function's text, whatever the control flow.
 - Code outside any function (a `static` initializer) is not scanned.
 

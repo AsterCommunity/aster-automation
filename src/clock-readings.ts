@@ -17,24 +17,25 @@
  * the arguments of a `with_transaction*` call:
  *
  * - G1: `now_unlocked(` in transaction code: in a function with a
- *   transaction parameter (a type naming `InTransaction`,
+ *   transaction parameter (a type headed by `InTransaction`,
  *   `DatabaseTransaction`, a configured alias, or a generic bounded by one),
  *   inside a closure passed to a `with_transaction*` call, or after
  *   `begin_write(` and before the next `commit(` / `rollback(` in the same
  *   function.
  * - G2: a function with a `DateTime<Utc>` parameter named `now` (or a
- *   configured name) whose body calls a lock-family function: `*_for_update*`,
- *   `*_for_share`, `ensure_locked`, `insert_locked`, or a configured helper
- *   glob. A `skip_locked` call never waits, so it is not one.
+ *   configured name) whose body calls a lock-family function: Forge's by
+ *   exact name, or a configured helper glob. A SKIP LOCKED call never waits,
+ *   so it is not one.
  * - G3: a `let` bound from `now_unlocked(` and used inside a later
- *   `with_transaction*` closure of the same function: a reading taken before
- *   the transaction, reused by every retry.
+ *   `with_transaction*` closure in the binding's block: a reading taken
+ *   before the transaction, reused by every retry.
  *
  * Precision comes before recall, as every false positive costs a product an
  * allowlist entry: only these literal shapes are findings. Test code is
  * skipped as in the message classification guard (see `rust-source.ts`).
  * The guard applies once the repository locks `aster_forge_db`
- * `0.1.0-beta.1` or later, or is AsterForge itself.
+ * `0.1.0-beta.1` or later, or has a copy without a source (AsterForge
+ * itself, a path dependency or a `[patch]` to a local checkout).
  *
  * An exception is a configuration entry naming the file, the function and the
  * rule, with its reason; an entry that matches no finding fails as stale.
@@ -70,14 +71,18 @@ const RULE_TEXT: Record<ClockReadingRule, string> = {
 /** Transaction parameter types every repository has. */
 const TRANSACTION_TYPES: readonly string[] = ["InTransaction", "DatabaseTransaction"];
 
-/** Lock-family function names (globs) every repository has. */
-const LOCK_FUNCTIONS: readonly string[] = ["*_for_update*", "*_for_share", "ensure_locked", "insert_locked"];
+/**
+ * Forge's lock family, by exact name: a glob such as `*_for_update` would also
+ * match `validate_for_update`, which takes no lock.
+ */
+const LOCK_FUNCTIONS: readonly string[] = ["one_for_update", "all_for_update", "touch_one_for_update", "one_for_share", "all_for_share", "ensure_locked", "insert_locked"];
 
 /** Names of the clock reading parameter every repository has. */
 const NOW_PARAMETERS: readonly string[] = ["now"];
 
-// A SKIP LOCKED read passes a held row instead of waiting for it.
-const NON_WAITING = /skip_locked/;
+// A SKIP LOCKED read passes a held row instead of waiting for it, by its
+// name (`one_for_update_skip_locked`) or its argument (`LockBehavior::SkipLocked`).
+const NON_WAITING = /skip_?locked/i;
 
 /** Repository additions to the built-in names. */
 export interface ClockReadingVocabulary {
@@ -146,8 +151,9 @@ export interface ClockReadingValidation {
 // Gate
 
 /**
- * Whether the rules apply to a repository: the gate crate is a workspace
- * member (AsterForge itself), or its oldest registry copy in Cargo.lock is at
+ * Whether the rules apply to a repository: a copy of the gate crate has no
+ * source (AsterForge's own workspace, a path dependency or a `[patch]` to a
+ * local checkout), or its oldest registry copy in Cargo.lock is at
  * or above {@link CLOCK_READING_GATE}'s `since`, as for the clippy contract.
  *
  * @param packages - The packages of the repository's Cargo.lock, from
@@ -164,8 +170,35 @@ export function clockReadingGate(packages: ReadonlyMap<string, readonly LockedPa
 // ---------------------------------------------------------------------------
 // Signatures
 
-function words(names: readonly string[]): RegExp {
-  return new RegExp(String.raw`(?<![\w])(?:${names.join("|")})(?![\w])`);
+// Whether a type or a bound list names one of `names` at its head: the
+// last path segment of a top-level `+` item, after `&`, a lifetime, `mut`,
+// `impl` or `dyn`. A name inside generic arguments (`Store<Txn = DatabaseTransaction>`)
+// or a closure signature (`FnOnce(&DatabaseTransaction)`) is not the type itself.
+function namesAtHead(type: string, names: ReadonlySet<string>): boolean {
+  let text = type.trim();
+  for (let previous = ""; previous !== text;) {
+    previous = text;
+    text = text.replace(/^&\s*/, "").replace(/^'\w+\s+/, "").replace(/^(?:mut|impl|dyn)\s+/, "").trim();
+  }
+  const items: string[] = [];
+  let depth = 0;
+  let current = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] ?? "";
+    if (char === "(" || char === "[" || char === "<") depth += 1;
+    else if (char === ")" || char === "]" || (char === ">" && text[index - 1] !== "-")) depth -= 1;
+    if (char === "+" && depth === 0) {
+      items.push(current);
+      current = "";
+    } else {
+      current += char;
+    }
+  }
+  items.push(current);
+  return items.some((item) => {
+    const head = /^(?:(?:impl|dyn)\s+)?(?:[A-Za-z_]\w*\s*::\s*)*([A-Za-z_]\w*)/.exec(item.trim().replace(/^\?/, ""))?.[1];
+    return head !== undefined && names.has(head);
+  });
 }
 
 // Offset just past the `>` that closes the `<` at `open`; `->` is not a bracket.
@@ -239,7 +272,7 @@ interface Signature {
   transactionGenerics: string[];
 }
 
-function signature(code: string, fn: RustFunction, transactionWords: RegExp): Signature {
+function signature(code: string, fn: RustFunction, transactionNames: ReadonlySet<string>): Signature {
   const head = /^fn\s+[A-Za-z_]\w*\s*/.exec(code.slice(fn.start, fn.bodyStart));
   let at = fn.start + (head?.[0].length ?? 0);
   const bounds: string[] = [];
@@ -258,7 +291,7 @@ function signature(code: string, fn: RustFunction, transactionWords: RegExp): Si
   }
   const transactionGenerics = bounds.flatMap((bound) => {
     const match = /^([A-Za-z_]\w*)\s*:(?!:)([\s\S]*)$/.exec(bound.trim());
-    return match?.[1] && transactionWords.test(match[2] ?? "") ? [match[1]] : [];
+    return match?.[1] && namesAtHead(match[2] ?? "", transactionNames) ? [match[1]] : [];
   });
   const parameters = topLevelItems(code, open + 1, close - 1, true).flatMap(([from, to]): Parameter[] => {
     const parts = splitAscription(code.slice(from, to));
@@ -295,12 +328,15 @@ function calls(code: string, name: string, from = 0, to = code.length): { name: 
   return found;
 }
 
-// Offset of the first top-level `,` in `code[from, to)`, or `to`.
+// Offset of the first top-level `,` in `code[from, to)`, or `to`. A
+// turbofish (`::<A, B>`) is skipped whole; any other `<` may be a comparison.
 function argumentEnd(code: string, from: number, to: number): number {
   let depth = 0;
   for (let index = from; index < to; index += 1) {
     const char = code[index];
-    if (char === "(" || char === "[" || char === "{") depth += 1;
+    const turbofish = char === ":" && code[index + 1] === ":" ? /^::\s*</.exec(code.slice(index, index + 20)) : null;
+    if (turbofish) index = closingAngle(code, index + turbofish[0].length - 1) - 1;
+    else if (char === "(" || char === "[" || char === "{") depth += 1;
     else if (char === ")" || char === "]" || char === "}") depth -= 1;
     else if (char === "," && depth === 0) return index;
   }
@@ -313,12 +349,12 @@ function argumentEnd(code: string, from: number, to: number): number {
 // rather than split.
 function transactionClosures(code: string): TransactionClosure[] {
   const closures: TransactionClosure[] = [];
-  for (const call of calls(code, String.raw`with_transaction\w*`)) {
+  for (const call of calls(code, String.raw`with_transaction(?:_\w+)?`)) {
     const close = closingBracket(code, call.open) - 1;
     let at = call.open + 1;
     while (at < close) {
       while (/\s/.test(code[at] ?? "")) at += 1;
-      const head = /^(?:async\s+)?(?:move\s+)?\|/.exec(code.slice(at, close));
+      const head = /^(?:async(?![\w]))?\s*(?:move(?![\w]))?\s*\|/.exec(code.slice(at, close));
       const paramsEnd = head ? code.indexOf("|", at + head[0].length) : -1;
       if (!head || paramsEnd < 0 || paramsEnd >= close) {
         at = argumentEnd(code, at, close) + 1;
@@ -333,6 +369,41 @@ function transactionClosures(code: string): TransactionClosure[] {
     }
   }
   return closures;
+}
+
+// Offset of the `{` of the innermost block holding `offset`.
+function enclosingBrace(code: string, offset: number): number {
+  let depth = 0;
+  for (let index = offset - 1; index >= 0; index -= 1) {
+    if (code[index] === "}") depth += 1;
+    else if (code[index] === "{") {
+      if (depth === 0) return index;
+      depth -= 1;
+    }
+  }
+  return 0;
+}
+
+// Offset of the first place in `code[from, to)` that binds `name` in a
+// pattern, or `to`: a `let` (with `if let`, `while let` and `let … else`), a
+// closure parameter, a `for` pattern or a `match` arm. Deliberately broad:
+// a binding found where there is none only drops a finding.
+function firstBinding(code: string, name: string, from: number, to: number): number {
+  const word = String.raw`(?<![\w.])${name}(?![\w])`;
+  const forms = [
+    String.raw`(?<![\w])let\s[^=;]*?${word}[^=;]*=(?!=)`,
+    String.raw`\|[^|;{}]*?${word}[^|;{}]*\|`,
+    String.raw`(?<![\w])for\s[^{;]*?${word}[^{;]*?\sin\s`,
+    String.raw`${word}[^,;{}]*?=>`,
+  ];
+  let first = to;
+  for (const form of forms) {
+    const pattern = new RegExp(form, "g");
+    pattern.lastIndex = from;
+    const match = pattern.exec(code);
+    if (match && match.index < first) first = match.index;
+  }
+  return first;
 }
 
 function collapse(text: string): string {
@@ -353,7 +424,7 @@ function scanClockSource(file: string, source: string, vocabulary: ClockReadingV
   const { code } = sanitizeRust(source);
   const lineOf = lineIndex(code);
   const sourceLines = source.split("\n");
-  const transactionWords = words([...TRANSACTION_TYPES, ...(vocabulary.transactionTypes ?? [])]);
+  const transactionNames = new Set([...TRANSACTION_TYPES, ...(vocabulary.transactionTypes ?? [])]);
   const lockGlobs = [...LOCK_FUNCTIONS, ...(vocabulary.lockFunctions ?? [])].map((glob) => globToRegex(glob));
   const nowNames = new Set([...NOW_PARAMETERS, ...(vocabulary.nowParameters ?? [])]);
   const functions = rustFunctions(code);
@@ -375,7 +446,7 @@ function scanClockSource(file: string, source: string, vocabulary: ClockReadingV
     const line = lineOf(offset);
     findings.push({ file, line: line + 1, rule, function: fn.name, detail, snippet: collapse(sourceLines[line] ?? ""), offset });
   };
-  const signatures = new Map(functions.map((fn) => [fn, signature(code, fn, transactionWords)] as const));
+  const signatures = new Map(functions.map((fn) => [fn, signature(code, fn, transactionNames)] as const));
   // Unlocked readings: `.now_unlocked(` or `Clock::now_unlocked(`.
   const readings = calls(code, "now_unlocked").filter(({ index }) => /(?:\.|::)\s*$/.test(code.slice(Math.max(0, index - 40), index)));
 
@@ -396,8 +467,8 @@ function scanClockSource(file: string, source: string, vocabulary: ClockReadingV
       continue;
     }
     const { parameters, transactionGenerics } = signatures.get(fn) ?? { parameters: [], transactionGenerics: [] };
-    const generic = transactionGenerics.length > 0 ? words(transactionGenerics) : undefined;
-    const transaction = parameters.find(({ type }) => transactionWords.test(type) || generic?.test(type));
+    const names = new Set([...transactionNames, ...transactionGenerics]);
+    const transaction = parameters.find(({ type }) => namesAtHead(type, names));
     if (transaction) add(reading.index, "G1", fn, `in a function that takes a transaction (\`${transaction.name}: ${transaction.type}\`)`);
   }
 
@@ -406,7 +477,9 @@ function scanClockSource(file: string, source: string, vocabulary: ClockReadingV
     const now = signatures.get(fn)?.parameters.find(({ name, type }) => nowNames.has(name) && /^(?:[A-Za-z_]\w*\s*::\s*)*DateTime\s*<\s*(?:[A-Za-z_]\w*\s*::\s*)*Utc\s*>$/.test(type));
     if (!now) continue;
     const lock = calls(code, String.raw`[A-Za-z_]\w*`, fn.bodyStart, fn.bodyEnd)
-      .find((call) => !NON_WAITING.test(call.name) && lockGlobs.some((glob) => glob.test(call.name)) && enclosing(call.index) === fn);
+      .find((call) => lockGlobs.some((glob) => glob.test(call.name))
+        && !NON_WAITING.test(code.slice(call.index, closingBracket(code, call.open)))
+        && enclosing(call.index) === fn);
     if (lock) add(now.offset, "G2", fn, `\`${now.name}: ${now.type}\` dates the lock \`${lock.name}(\` takes on line ${lineOf(lock.index) + 1}`);
   }
 
@@ -429,17 +502,17 @@ function scanClockSource(file: string, source: string, vocabulary: ClockReadingV
     }
     const reading = readings.find(({ index }) => index > binding.index && index < valueEnd);
     if (!reading) continue;
-    const rebind = new RegExp(String.raw`(?<![\w])let\s+(?:mut\s+)?${name}(?![\w])`, "g");
-    rebind.lastIndex = valueEnd;
-    const rebound = rebind.exec(code)?.index ?? code.length;
-    const use = new RegExp(String.raw`(?<![\w.])${name}(?![\w])(?!\s*::)(?!\s*:(?!:))`, "g");
+    // The binding lives to the end of its block (a body, an inner block, an
+    // `async` block), and a later binding of the name ends it.
+    const scopeEnd = Math.min(closingBracket(code, enclosingBrace(code, binding.index)), firstBinding(code, name, valueEnd, fn.bodyEnd));
+    // A use, not a path (`Instant::now()`), a field, a struct field label, a
+    // macro's named argument or an assignment.
+    const use = new RegExp(String.raw`(?<![\w.])(?<!::\s*)${name}(?![\w])(?!\s*::)(?!\s*:(?!:))(?!\s*=(?![=>]))`, "g");
     for (const closure of closures) {
-      if (closure.start < valueEnd || closure.start >= rebound || enclosing(closure.start) !== fn) continue;
+      if (closure.start < valueEnd || closure.end > scopeEnd || enclosing(closure.start) !== fn) continue;
       if (new RegExp(String.raw`(?<![\w])${name}(?![\w])`).test(closure.parameters)) continue;
-      // A `let` of the same name inside the closure shadows it from there on.
-      rebind.lastIndex = closure.bodyStart;
-      const shadow = rebind.exec(code);
-      const until = shadow && shadow.index < closure.end ? shadow.index : closure.end;
+      // A binding of the same name inside the closure shadows it from there on.
+      const until = firstBinding(code, name, closure.bodyStart, closure.end);
       use.lastIndex = closure.bodyStart;
       const found = use.exec(code);
       if (found && found.index < until) {

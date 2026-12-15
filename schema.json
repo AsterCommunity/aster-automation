@@ -118,7 +118,7 @@
         "lockFunctions": {
           "type": "array",
           "uniqueItems": true,
-          "description": "Product lock helpers as globs over the function name, such as lock_* or *_locked, besides *_for_update*, *_for_share, ensure_locked and insert_locked",
+          "description": "Product helpers that take a lock, as globs over the function name, such as lock_by_id, besides one_for_update, all_for_update, touch_one_for_update, one_for_share, all_for_share, ensure_locked and insert_locked",
           "items": { "type": "string", "pattern": "^(?=[A-Za-z0-9_*]*[A-Za-z])[A-Za-z_*][A-Za-z0-9_*]*$" }
         },
         "nowParameters": {
