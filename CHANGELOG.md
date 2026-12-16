@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A clock reading guard (`clockReadingGuard`, #48) run by `validate-repository`, gated on `aster_forge_db` `0.1.0-beta.1` like the clippy contract. It reports wall-clock readings taken outside the lock they date, which AsterCommunity/AsterForge#849's `TxnClock` can't see: `now_unlocked` in transaction code (G1), a `now: DateTime<Utc>` parameter of a function that takes a lock (G2), and a reading taken before a `with_transaction*` call and used in its closure (G3). Forge's lock family is built in by exact name; product lock helpers are opt-in globs, because Forge's `*_locked` helpers usually run under a lock the caller holds. A repository adds its own transaction aliases, lock helpers and reading parameter names, and allows a correct finding by file, function and rule with its reason; an allowance that matches nothing fails. Test code is skipped as in the message classification guard, whose lexer and test-code classification the guard shares (`src/rust-source.ts`).
+
 ### Fixed
 
 - The reason text of the `sea_orm::Schema` / `SchemaBuilder` clippy contract entries names `aster_forge_db_migration::testing::assert_schema_equals_entities`, the module Forge ships (RFC 0004 naming), instead of `test_support`, which doesn't exist (#40). Only the reason text changes; a repository picks it up at its next contract sync.

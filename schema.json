@@ -97,6 +97,53 @@
         }
       }
     },
+    "clockReadingGuard": {
+      "type": "object",
+      "description": "Opt-in check, once Cargo.lock locks aster_forge_db 0.1.0-beta.1 or later, that the matching tracked Rust files take no wall-clock reading outside the lock it dates; see the README's Clock reading guard section",
+      "required": ["paths"],
+      "additionalProperties": false,
+      "properties": {
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Repository-relative globs of the Rust files to check, such as src/**/*.rs; every pattern must match a tracked .rs file",
+          "items": { "$ref": "#/$defs/nonEmptyString" }
+        },
+        "transactionTypes": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Product transaction types or aliases, such as AuthTxn, besides InTransaction and DatabaseTransaction",
+          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+        },
+        "lockFunctions": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Product helpers that take a lock, as globs over the function name, such as lock_by_id, besides one_for_update, all_for_update, touch_one_for_update, one_for_share, all_for_share, ensure_locked and insert_locked",
+          "items": { "type": "string", "pattern": "^(?=[A-Za-z0-9_*]*[A-Za-z])[A-Za-z_*][A-Za-z0-9_*]*$" }
+        },
+        "nowParameters": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Names of a DateTime<Utc> clock reading parameter besides now",
+          "items": { "type": "string", "pattern": "^[a-z_][A-Za-z0-9_]*$" }
+        },
+        "allow": {
+          "type": "array",
+          "description": "Findings that are correct, each by file, function and rule, with the reason; an entry that matches no finding fails validation",
+          "items": {
+            "type": "object",
+            "required": ["path", "function", "rule", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative path of the Rust file" },
+              "function": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "Name of the innermost function holding the findings" },
+              "rule": { "enum": ["G1", "G2", "G3"] },
+              "reason": { "type": "string", "pattern": "\\S", "description": "Why the reading is correct, such as the lock order that covers it" }
+            }
+          }
+        }
+      }
+    },
     "testOnlyFeatureGuard": {
       "type": "object",
       "description": "Opt-in check that no shipping workspace member enables a test-only crate feature of contracts/test-only-features.json in its normal (non-dev) feature graph; needs cargo on the runner. See the README's Test-only feature guard section",

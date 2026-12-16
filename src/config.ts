@@ -14,6 +14,8 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 
+import { CLOCK_READING_RULES } from "./clock-readings.ts";
+import type { ClockReadingRule } from "./clock-readings.ts";
 import { arrayOf, field, isUnknownArray, optionalField } from "./decode.ts";
 import type { Decoder } from "./decode.ts";
 
@@ -181,6 +183,61 @@ function messageClassificationGuard(value: unknown, path: string) {
   return value;
 }
 
+// Unique names matching `pattern`, described by `what`.
+function uniqueNames(pattern: RegExp, what: string): Check<string[]> {
+  return (value, path) => {
+    const names = requireStringArray(value, path);
+    const invalid = names.find((name) => !pattern.test(name));
+    if (invalid !== undefined) throw new Error(`${path} entry ${invalid} is not ${what}`);
+    if (new Set(names).size !== names.length) throw new Error(`${path} must be unique`);
+    return names;
+  };
+}
+
+function isClockReadingRule(value: unknown): value is ClockReadingRule {
+  return CLOCK_READING_RULES.some((rule) => rule === value);
+}
+
+function clockReadingAllowance(value: unknown, path: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
+  const unknown = Object.keys(value).filter((key) => !["path", "function", "rule", "reason"].includes(key));
+  if (unknown.length > 0) throw new Error(`${path} has unknown fields: ${unknown.join(", ")}`);
+  field(value, "path", `${path}.path`, requireRelativePath);
+  field(value, "function", `${path}.function`, (name: unknown, namePath: string): string => {
+    const text = requireString(name, namePath);
+    if (!/^[A-Za-z_]\w*$/.test(text)) throw new Error(`${namePath} must be a function name`);
+    return text;
+  });
+  field(value, "rule", `${path}.rule`, (rule: unknown, rulePath: string): ClockReadingRule => {
+    if (!isClockReadingRule(rule)) throw new Error(`${rulePath} must be one of ${CLOCK_READING_RULES.join(", ")}`);
+    return rule;
+  });
+  // The reason is what a reviewer reads instead of the finding.
+  field(value, "reason", `${path}.reason`, (reason: unknown, reasonPath: string): string => {
+    if (typeof reason !== "string" || reason.trim() === "") throw new Error(`${reasonPath} must give the reason the reading is correct`);
+    return reason;
+  });
+  return { path: value.path, function: value.function, rule: value.rule, reason: value.reason };
+}
+
+function clockReadingGuard(value: unknown, path: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
+  // A misspelt key would silently drop an addition or an allowance.
+  const known = ["paths", "transactionTypes", "lockFunctions", "nowParameters", "allow"];
+  const unknown = Object.keys(value).filter((key) => !known.includes(key));
+  if (unknown.length > 0) throw new Error(`${path} has unknown fields: ${unknown.join(", ")}`);
+  field(value, "paths", `${path}.paths`, arrayOf(requireRelativePath));
+  if (value.paths.length === 0) throw new Error(`${path}.paths must list at least one pattern`);
+  optionalField(value, "transactionTypes", `${path}.transactionTypes`, uniqueNames(/^[A-Za-z_]\w*$/, "a type name"));
+  optionalField(value, "lockFunctions", `${path}.lockFunctions`, uniqueNames(/^(?=[\w*]*[A-Za-z])[A-Za-z_*][\w*]*$/, "a function name glob"));
+  optionalField(value, "nowParameters", `${path}.nowParameters`, uniqueNames(/^[a-z_]\w*$/, "a parameter name"));
+  optionalField(value, "allow", `${path}.allow`, arrayOf(clockReadingAllowance));
+  const keys = (value.allow ?? []).map((entry) => `${entry.path} ${entry.function} ${entry.rule}`);
+  const duplicate = keys.find((key, index) => keys.indexOf(key) !== index);
+  if (duplicate !== undefined) throw new Error(`${path}.allow lists ${duplicate} twice`);
+  return value;
+}
+
 function testOnlyFeatureGuard(value: unknown, path: string) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
   // A misspelt key would silently check the default workspace instead.
@@ -270,6 +327,7 @@ export function validateConfig(config: unknown) {
   if (new Set(workflowNames).size !== workflowNames.length) throw new Error("workflow names must be unique");
   optionalField(config, "clippyContract", "clippyContract", clippyContract);
   optionalField(config, "messageClassificationGuard", "messageClassificationGuard", messageClassificationGuard);
+  optionalField(config, "clockReadingGuard", "clockReadingGuard", clockReadingGuard);
   optionalField(config, "testOnlyFeatureGuard", "testOnlyFeatureGuard", testOnlyFeatureGuard);
   optionalField(config, "workspaceLintFloor", "workspaceLintFloor", workspaceLintFloor);
   optionalField(config, "forgeAdoption", "forgeAdoption", forgeAdoption);
@@ -301,6 +359,11 @@ export function validateConfig(config: unknown) {
  * - `messageClassificationGuard` (optional): repository-relative globs of the
  *   Rust files `validate-repository` checks for error classification by
  *   message text.
+ * - `clockReadingGuard` (optional): repository-relative globs of the Rust
+ *   files `validate-repository` checks for clock readings taken outside the
+ *   lock they date, the repository's transaction types, lock helpers and
+ *   reading parameter names beyond the built-in ones, and the allowed
+ *   findings, each by path, function and rule with its reason.
  * - `testOnlyFeatureGuard` (optional): the repository-relative root
  *   `Cargo.toml` (default `Cargo.toml`) of the workspace whose shipping
  *   members must not enable a test-only feature of the bundled contract, and

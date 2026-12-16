@@ -18,6 +18,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - Configuration validation without runtime dependencies or generated bundles.
 - A shared clippy `disallowed-methods` contract that keeps raw SeaORM transaction, locking and error-inspection entry points behind their AsterForge replacements, keeps entities from creating tables, keeps code from reading the system clock directly and keeps SQL text on a path the database query metrics see, each entry gated by the locked version of the crate that ships its replacement (`aster_forge_db`, including `ExecuteSql` for raw `execute_unprepared`, `aster_forge_db_migration` for the `MigratorTrait` migration entry points and the entity DDL builders, or `aster_forge_utils` for the system clock reads; a direct `TimeSource::now` is gated on `aster_forge_db`, whose `clock::Clock` replaces every clock read).
 - An opt-in guard that rejects Rust code classifying errors by their message text, with reasoned, audited exemptions.
+- An opt-in guard, gated on `aster_forge_db` `0.1.0-beta.1`, that reports wall-clock readings taken outside the lock they date (an unlocked reading in transaction code, a reading passed into a function that takes a lock, a reading carried into a transaction closure), with reasoned allowances in the repository configuration.
 - An opt-in guard that rejects test-only crate features, such as `aster_forge_db/test-support`, in the normal feature graph of a shipping build, naming the member and the dependency path that enables them.
 - An opt-in organization floor for the root `Cargo.toml` `[workspace.lints]`: every repository sets at least the shared lints at their minimum level, and may be stricter but never looser.
 - Adoption issues in opt-in downstream repositories after an AsterForge release batch is published, one per repository and batch, with the crates to update, the upgrade command, breaking changes and the clippy contract entries the update starts to require.
@@ -59,6 +60,7 @@ Supported modes:
 
 - `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the versions of its gate crates in `Cargo.lock`; run `node scripts/clippy-contract.ts sync <repository>` from the pinned revision to update it
 - `validate-repository` with `messageClassificationGuard` — additionally rejects Rust code that classifies errors by their message text; see [Message classification guard](#message-classification-guard)
+- `validate-repository` with `clockReadingGuard` — additionally, once `Cargo.lock` locks `aster_forge_db` `0.1.0-beta.1` or later, rejects clock readings taken outside the lock they date; see [Clock reading guard](#clock-reading-guard)
 - `validate-repository` with `testOnlyFeatureGuard` — additionally rejects test-only crate features in a shipping build; see [Test-only feature guard](#test-only-feature-guard)
 - `validate-repository` with `workspaceLintFloor` — additionally requires the root `Cargo.toml` to set every lint of [`contracts/workspace-lints.json`](contracts/workspace-lints.json) at its floor level or stricter; see [Workspace lint floor](#workspace-lint-floor)
 
@@ -115,6 +117,48 @@ A finding that cannot be fixed yet needs an explicit, reasoned exemption, a plai
 ```
 
 A marker exempts the findings whose expression has it on one of its lines, the findings directly below its comment block, the findings in the head of the statement directly below its comment block (up to the statement's first `{` or `;`, so one marker covers an `if a || b || c {` condition), or, when it is in the comment and attribute lines directly above a `fn`, every finding in that function. Link the issue tracking the removal; removing the marker is part of closing it. Validation fails, naming `file:line`, the matched form and the source, with a link to this section, for every finding without a marker, every marker without a reason, and every marker that exempts nothing, so stale markers are removed once the code is fixed.
+
+### Clock reading guard
+
+A wall-clock reading dates the write it is stored with. Taken before a lock wait, it is older than that write by however long the lock was contended, so a deletion grace period, an expiry or an ordering decided under the lock is off by that wait. AsterForge's `Clock` reads either after a lock (`now(&held)`, which takes the lock's witness) or with a named wait bound (`now_unlocked(WaitBound)`), and lock-taking code gets a `TxnClock` that has only the first (AsterCommunity/AsterForge#849). What the types cannot see is a reading taken elsewhere and carried in as a value, so `validate-repository` runs a source guard over the tracked `.rs` files matching the configured globs:
+
+```json
+"clockReadingGuard": {
+  "paths": ["src/**/*.rs", "crates/*/src/**/*.rs"],
+  "transactionTypes": ["AuthTxn"],
+  "lockFunctions": ["lock_by_id", "find_by_id_locked"],
+  "nowParameters": ["at"],
+  "allow": [
+    {
+      "path": "crates/aster_forge_tasks/src/queue/store/claim.rs",
+      "function": "claim_cancellations",
+      "rule": "G1",
+      "reason": "every row lock after the reading is SKIP LOCKED, so nothing waits behind it"
+    }
+  ]
+}
+```
+
+The guard applies once `Cargo.lock` locks `aster_forge_db` `0.1.0-beta.1` or later (the oldest registry copy decides, as for the clippy contract), or has a copy without a `source` (AsterForge's own workspace, a path dependency or a `[patch]` to a local checkout); before that, `validate-repository` reports the gate and scans nothing. Every pattern in `paths` must match a tracked Rust file either way. `transactionTypes`, `lockFunctions` and `nowParameters` add the repository's own names to the built-in ones; all three are optional. `lockFunctions` are globs over the function name (`*` for any run of characters); list only helpers that take a lock. In Forge's naming a `*_locked` helper such as `update_locked` usually works under a lock its caller already holds, so a `*_locked` glob reports every function that receives `now` and calls one. Product lock helpers are opt-in, not built in as the issue first proposed, for that reason.
+
+| Rule | Finding | Built-in names |
+| --- | --- | --- |
+| G1 | `.now_unlocked(` (or `Clock::now_unlocked(`) in transaction code: in a function with a transaction parameter, inside a closure passed to a `with_transaction` / `with_transaction_*` call, or after `begin_write(` and before the next `commit(` / `rollback(` in the same function | a parameter whose type is `InTransaction` or `DatabaseTransaction` at its head, after `&`, a lifetime, `mut`, `impl` or `dyn` (`&impl InTransaction`, `&sea_orm::DatabaseTransaction`, `&mut dyn InTransaction`), or a generic bounded by one in the generics or the `where` clause (`C: Send + InTransaction`); a name only inside a closure signature (`FnOnce(&DatabaseTransaction)`) or generic arguments (`Store<Txn = DatabaseTransaction>`) is not one |
+| G2 | a function with a `DateTime<Utc>` parameter named `now` (path-qualified types included) whose body calls a lock-family function: a function that takes a lock takes the clock and reads after the lock | Forge's lock family by exact name: `one_for_update`, `all_for_update`, `touch_one_for_update`, `one_for_share`, `all_for_share`, `ensure_locked`, `insert_locked`; a call whose name or arguments say `skip_locked` / `SkipLocked` never waits and is not one |
+| G3 | a `let` bound from `now_unlocked(` and used inside a later `with_transaction` / `with_transaction_*` closure in the binding's block: a reading taken before the transaction, reused by every retry | |
+
+Each finding names the file, the line, the rule, what made it one and the innermost enclosing function. The scanner shares the message classification guard's lexer, so comments and the contents of string literals never match, and it skips test code exactly as that guard does: test paths, `#![cfg(test)]` files, test-only items and files only test code declares. A `#[cfg(any(test, feature = "testing"))]` module, such as a crate's `testing` feature module, is production code and is scanned.
+
+Precision comes before recall, because every false positive costs each product an allowance; only these literal shapes are findings. Known limits:
+
+- A value derived from a reading (`let cutoff = now - retention;`) is not followed into the closure, and neither is a reading captured by a closure stored in a variable before the transaction call or passed through a helper function.
+- A parameter or binding renamed on the way (`let at = now;`) is not followed, and G2 only knows the names in `nowParameters`; a `&DateTime<Utc>` or `Option<DateTime<Utc>>` parameter is not a reading.
+- A transaction reached through a type the guard does not know (a `ConnectionTrait` generic, a struct field, an `impl` block's generic, a wrapper such as `Option<&DatabaseTransaction>`, an alias missing from `transactionTypes`) is not transaction code, and a lock taken through a helper whose name matches no glob is not a lock.
+- G3 reads scope from the text: the binding counts until the end of its block or the next place the name is bound in a pattern (`let`, `if let`, a closure parameter, `for`, a `match` arm), and inside the closure until such a binding there. The binding check is broad (a `| now |` in a boolean expression counts), which can only drop a finding. Paths (`Instant::now()`), fields, struct field labels and `name = …` (an assignment or a macro's named argument) are not uses.
+- G1 counts a `begin_write(` region up to the next `commit(` or `rollback(` call in the function's text, whatever the control flow.
+- Code outside any function (a `static` initializer) is not scanned.
+
+A finding whose reading is correct gets an entry in `allow` with its `path` (the repository-relative file), `function` (the innermost enclosing function, as the finding names it), `rule` and `reason`, for example a reading after a lock on another row that the lock order covers, or a `SKIP LOCKED` claim. One entry covers every finding of its rule in every function of that name in that file. Validation fails, naming `file:line`, the rule, the reason it is a finding and the source line, with a link to this section, for every finding no entry covers, and for every entry that matches no finding, so an entry is removed once its code changes.
 
 ### Test-only feature guard
 

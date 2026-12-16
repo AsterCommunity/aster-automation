@@ -192,6 +192,52 @@ test("repository contract enforces the opt-in workspace lint floor on the config
   }
 });
 
+test("repository contract runs the opt-in clock reading guard once aster_forge_db 0.1.0-beta.1 is locked", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  const lockfile = (version: string) => `version = 4\n\n[[package]]\nname = "aster_forge_db"\nversion = "${version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
+  try {
+    const source = "async fn claim(txn: &impl InTransaction, clock: &Clock) -> Result<()> {\n    let now = clock.now_unlocked(WaitBound::NoLock)?;\n    write(txn, now).await\n}\n";
+    writeFileSync(join(workspace, "src", "live.rs"), source);
+    execFileSync("git", ["add", "-A"], { cwd: workspace });
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).clockReadings, null);
+    const guarded = { ...minimal, clockReadingGuard: { paths: ["src/**/*.rs"] } };
+    // No Cargo.lock, then an older aster_forge_db: the guard is off.
+    assert.deepEqual((await validateRepositoryContract({ workspace, config: guarded })).clockReadings, {
+      outcome: "validated_clock_readings",
+      gate: { crate: "aster_forge_db", since: "0.1.0-beta.1", version: null, applies: false },
+      files: 0,
+      allowed: 0,
+    });
+    writeFileSync(join(workspace, "Cargo.lock"), lockfile("0.1.0-alpha.6"));
+    assert.equal((await validateRepositoryContract({ workspace, config: guarded })).clockReadings?.gate.applies, false);
+    writeFileSync(join(workspace, "Cargo.lock"), lockfile("0.1.0-beta.1"));
+    await assert.rejects(validateRepositoryContract({ workspace, config: guarded }), (error: unknown) => {
+      const message = errorMessage(error);
+      assert.match(message, /clock reading guard failed \(https:\/\/github\.com\/AsterCommunity\/aster-automation\/blob\/main\/README\.md#clock-reading-guard\)/);
+      assert.match(message, /src\/live\.rs:2: G1 unlocked clock reading in transaction code: in a function that takes a transaction \(`txn: &impl InTransaction`\), in fn claim: let now = clock\.now_unlocked\(WaitBound::NoLock\)\?;/);
+      return true;
+    });
+    const allow = [{ path: "src/live.rs", function: "claim", rule: "G1" as const, reason: "the only write is a new row nobody else holds" }];
+    const allowed = { ...minimal, clockReadingGuard: { paths: ["src/**/*.rs"], allow } };
+    assert.deepEqual((await validateRepositoryContract({ workspace, config: allowed })).clockReadings, {
+      outcome: "validated_clock_readings",
+      gate: { crate: "aster_forge_db", since: "0.1.0-beta.1", version: "0.1.0-beta.1", applies: true },
+      files: 1,
+      allowed: 1,
+    });
+    writeFileSync(join(workspace, "src", "live.rs"), "async fn claim(txn: &impl InTransaction, clock: &Clock, held: &Locked<Model>) -> Result<()> {\n    write(txn, clock.now(held)?).await\n}\n");
+    await assert.rejects(validateRepositoryContract({ workspace, config: allowed }), /clockReadingGuard\.allow entry src\/live\.rs fn claim G1 matches no finding; remove it/);
+    const dead = { ...minimal, clockReadingGuard: { paths: ["crates/*/src/**/*.rs"] } };
+    await assert.rejects(validateRepositoryContract({ workspace, config: dead }), /clockReadingGuard paths match no tracked Rust files: crates\/\*\/src\/\*\*\/\*\.rs/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 // The same layout the Self-test workflow gives the action on a real runner.
 test("the committed fixture repository satisfies the contract", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "aster-automation-fixture-"));
@@ -205,6 +251,13 @@ test("the committed fixture repository satisfies the contract", async () => {
     assert.equal(result.deadPathPatterns, 0);
     assert.deepEqual(result.mutableActionPins, []);
     assert.deepEqual(result.messageClassification, { outcome: "validated_message_classification", files: 1, allowed: 1 });
+    // The fixture locks aster_forge_db 0.1.0-alpha.6, before the release the guard applies to.
+    assert.deepEqual(result.clockReadings, {
+      outcome: "validated_clock_readings",
+      gate: { crate: "aster_forge_db", since: "0.1.0-beta.1", version: "0.1.0-alpha.6", applies: false },
+      files: 0,
+      allowed: 0,
+    });
     assert.deepEqual(result.testOnlyFeatures, {
       outcome: "validated_test_only_features",
       members: 1,
