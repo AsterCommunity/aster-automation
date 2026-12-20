@@ -29,6 +29,7 @@ Applies to `**/*.rs` in every AsterCommunity repository. A repository's own `AGE
 
 ## API shape
 
+- **A page's `total` and its items share one predicate.** In cursor and offset pagination (`aster_forge_api::CursorPage`, `OffsetPage`), the count behind `total` and the returned items must come from the same SQL filter. Filtering a fetched page's items in memory — by registry membership, feature flags, visibility or anything else that changes the set — hides rows the count still reports and breaks the client's paging; move the predicate into the query instead. Display-only transforms (renaming, ordering, redaction) stay exempt. This rule is review-only: no tool can tie a count's predicate to an in-memory filter's. (2026-12-20, AsterYggdrasil#237.)
 - Prefer builders with chained calls. Flag macros that generate impls per tuple arity (`(A,)`, `(A, B)`, …).
 - Enforce rules at the strongest layer: the compiler (newtypes, private constructors, typestate, sealed traits) before Clippy, Clippy before CI guards, CI guards before documentation. Flag a rule that is only documented when the type system could express it.
 - **Shared types carry no implementation-specific hooks.** Flag a method on a shared type that exists for one implementation (often behind `#[cfg(feature = "<one provider>")]`), and code that rewrites a value, such as an error, after it was built. Each implementation maps its own cases where the value is built, through one function it supplies.
