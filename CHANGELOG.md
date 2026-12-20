@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A clock reading guard (`clockReadingGuard`, #48) run by `validate-repository`, gated on `aster_forge_db` `0.1.0-beta.1` like the clippy contract. It reports wall-clock readings taken outside the lock they date, which AsterCommunity/AsterForge#849's `TxnClock` can't see: `now_unlocked` in transaction code (G1), a `now: DateTime<Utc>` parameter of a function that takes a lock (G2), and a reading taken before a `with_transaction*` call and used in its closure (G3). Forge's lock family is built in by exact name; product lock helpers are opt-in globs, because Forge's `*_locked` helpers usually run under a lock the caller holds. A repository adds its own transaction aliases, lock helpers and reading parameter names, and allows a correct finding by file, function and rule with its reason; an allowance that matches nothing fails. Test code is skipped as in the message classification guard, whose lexer and test-code classification the guard shares (`src/rust-source.ts`).
+- A test-only feature contract entry for `aster_forge_audit` `test-support`, from `0.1.0-beta.1`, the first release that has it (AsterCommunity/AsterForge#913). It adds the retention cleanup `AuditLogRetention` and the writer's fault control `AuditWriter::faults()`, and enables `aster_forge_db/test-support`, so a release-profile build with it fails in Forge's build script too.
 
 ### Fixed
 
