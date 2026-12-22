@@ -196,6 +196,69 @@ export function decodeIssueComment(value: unknown, path: string) {
 /** An issue or pull request comment. */
 export type IssueComment = ReturnType<typeof decodeIssueComment>;
 
+/**
+ * Decodes one commit of a pull request's commit listing; the AI attribution
+ * gate reads its sha and message.
+ *
+ * @throws Error when `sha` or the commit message is missing.
+ */
+export function decodePullCommit(value: unknown, path: string) {
+  requireObject(value, path);
+  field(value, "sha", `${path}.sha`, string);
+  field(value, "commit", `${path}.commit`, (commit: unknown, commitPath: string) => {
+    requireObject(commit, commitPath);
+    field(commit, "message", `${commitPath}.message`, string);
+    return commit;
+  });
+  return value;
+}
+
+/** A commit of a pull request's commit listing. */
+export type PullCommit = ReturnType<typeof decodePullCommit>;
+
+/**
+ * Decodes a pull request review. Only the fields the AI attribution gate uses
+ * to find, compare and dismiss its own review are required.
+ *
+ * @throws Error when `id` or `state` is missing, or a present body or author
+ *   is malformed.
+ */
+export function decodePullReview(value: unknown, path: string) {
+  requireObject(value, path);
+  field(value, "id", `${path}.id`, number);
+  field(value, "state", `${path}.state`, string);
+  optionalField(value, "body", `${path}.body`, string);
+  // Null for a deleted account.
+  optionalField(value, "user", `${path}.user`, nullable(decodeCommentAuthor));
+  return value;
+}
+
+/** A pull request review. */
+export type PullReview = ReturnType<typeof decodePullReview>;
+
+/**
+ * Decodes the authenticated identity behind the client's token, so the AI
+ * attribution gate recognizes its own reviews.
+ *
+ * @throws Error when `login` is missing.
+ */
+export function decodeAuthenticatedUser(value: unknown, path: string) {
+  requireObject(value, path);
+  field(value, "login", `${path}.login`, string);
+  return value;
+}
+
+/** The authenticated identity behind the client's token. */
+export type AuthenticatedUser = ReturnType<typeof decodeAuthenticatedUser>;
+
+/** Body for creating a pull request review. */
+export interface PullReviewRequest {
+  /** The review verdict; the automation only files `REQUEST_CHANGES`. */
+  event: "REQUEST_CHANGES";
+  /** The review body. */
+  body: string;
+}
+
 function decodeOptionalCommit(value: unknown, path: string) {
   requireObject(value, path);
   optionalField(value, "sha", `${path}.sha`, string);

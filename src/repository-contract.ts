@@ -215,6 +215,9 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
     const detail = dead.map(({ pattern, owners }) => `${pattern} (${owners.join(", ")})`).join("; ");
     throw new Error(`automation paths match no tracked files: ${detail}`);
   }
+  if (config.aiAttribution && !trackedFiles.includes(config.aiAttribution.policyPath)) {
+    throw new Error(`aiAttribution.policyPath matches no tracked file: ${config.aiAttribution.policyPath}`);
+  }
   const clippy = config.clippyContract
     ? await validateClippyContractFile({ workspace, path: config.clippyContract.path })
     : null;

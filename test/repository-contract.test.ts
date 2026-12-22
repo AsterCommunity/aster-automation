@@ -50,6 +50,7 @@ async function contractWorkspace({ rules, workflows, files, sources = {}, pin = 
     mkdirSync(dirname(join(workspace, file)), { recursive: true });
     writeFileSync(join(workspace, file), "x\n");
   }
+  if (config.aiAttribution) writeFileSync(join(workspace, config.aiAttribution.policyPath), "Contributors remain responsible.\n");
   execFileSync("git", ["init", "-q"], { cwd: workspace });
   execFileSync("git", ["add", "-A"], { cwd: workspace });
   const minimal = { ...config, labels: { ...config.labels, rules }, workflows };
@@ -581,4 +582,22 @@ test("repository contract names the workflow whose uses value it cannot read", a
 test("a repository without an automation caller has no pin", () => {
   assert.match(defined(automationPinIssue(new Set())), /^no workflow calls AsterCommunity\/aster-automation; pin it to a full 40-character commit SHA/);
   assert.equal(automationPinIssue(new Set(["v0.1"])), undefined);
+});
+
+test("repository contract requires the aiAttribution policy file to be tracked", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).automationPin, "c".repeat(40));
+    execFileSync("git", ["rm", "--cached", "-q", config.aiAttribution?.policyPath ?? ".github/ai-policy.md"], { cwd: workspace });
+    await assert.rejects(
+      validateRepositoryContract({ workspace, config: minimal }),
+      /aiAttribution\.policyPath matches no tracked file/,
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });

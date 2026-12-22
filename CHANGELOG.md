@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The AI attribution gate (`aiAttribution`, AsterCommunity/aster-automation#58), run by the new `ai-attribution` mode from a `pull_request_target` workflow. It files one deterministic `CHANGES_REQUESTED` review on a pull request whose commits carry AI attribution — `Co-Authored-By` trailers naming an AI tool from the shared word list, and `Generated with`, `Assisted-By` or robot-emoji lines anywhere in a commit message — quoting the repository's own policy file verbatim, and dismisses its review once the head is clean or the pull request carries the opt-out label. It is idempotent per head, refiles when the offending commits change, and dismisses only reviews authored by the action's own identity. `validate-repository` requires the configured `policyPath` to be a tracked file.
+
 ## [0.1.9] - 2026-12-21
 
 ### Added
