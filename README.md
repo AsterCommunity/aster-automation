@@ -14,6 +14,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - Fingerprinted default-branch and scheduled CI incident Issues that accumulate recurrences, reopen after later regressions, and close after consecutive-success recovery; each event sweeps every completed run of its commit, so an event displaced by the per-SHA concurrency group is not lost. Each counted run is an append-only state record comment and the issue body is a summary derived from them, so concurrent events for different commits never overwrite each other's counts.
 - Scheduled open-PR reconciliation that repairs missed events, fork routing gaps, stale labels, readiness reports, and tracking-issue lifecycle.
 - Deterministic milestone release-readiness dashboards and repository workflow/pin contract validation.
+- An opt-in AI-attribution gate that files one Request Changes review on a pull request whose commits carry AI attribution, quotes the repository's own policy, and dismisses itself once the head is clean; see [AI attribution gate](#ai-attribution-gate).
 - Superseded-head cleanup and closed pull request recovery that terminate abandoned pending gates across the full PR history.
 - Configuration validation without runtime dependencies or generated bundles.
 - A shared clippy `disallowed-methods` contract that keeps raw SeaORM transaction, locking and error-inspection entry points behind their AsterForge replacements, keeps entities from creating tables, keeps code from reading the system clock directly and keeps SQL text on a path the database query metrics see, each entry gated by the locked version of the crate that ships its replacement (`aster_forge_db`, including `ExecuteSql` for raw `execute_unprepared`, `aster_forge_db_migration` for the `MigratorTrait` migration entry points and the entity DDL builders, or `aster_forge_utils` for the system clock reads; a direct `TimeSource::now` is gated on `aster_forge_db`, whose `clock::Clock` replaces every clock read).
@@ -49,6 +50,7 @@ Supported modes:
 - `pr-automation`
 - `ci-diagnostics`
 - `pr-readiness`
+- `ai-attribution` — runs the [AI attribution gate](#ai-attribution-gate) for the triggering pull request
 - `reconcile-repository`
 - `milestone-dashboard`
 - `sync-clippy-contract` — from a scheduled default-branch run, opens or refreshes the `aster-automation/clippy-contract` pull request when the managed `clippy.toml` block is out of date, and closes it once the default branch is in sync
@@ -63,6 +65,7 @@ Supported modes:
 - `validate-repository` with `clockReadingGuard` — additionally, once `Cargo.lock` locks `aster_forge_db` `0.1.0-beta.1` or later, rejects clock readings taken outside the lock they date; see [Clock reading guard](#clock-reading-guard)
 - `validate-repository` with `testOnlyFeatureGuard` — additionally rejects test-only crate features in a shipping build; see [Test-only feature guard](#test-only-feature-guard)
 - `validate-repository` with `workspaceLintFloor` — additionally requires the root `Cargo.toml` to set every lint of [`contracts/workspace-lints.json`](contracts/workspace-lints.json) at its floor level or stricter; see [Workspace lint floor](#workspace-lint-floor)
+- `validate-repository` with `aiAttribution` — additionally requires the configured policy file to be a tracked file; see [AI attribution gate](#ai-attribution-gate)
 
 ### Workflow rules
 
@@ -243,6 +246,38 @@ Cargo.toml [workspace.lints] is below the AsterCommunity lint floor (...); a rep
 Test code meets the floor too, since Cargo applies `[workspace.lints]` to every target. `allow-indexing-slicing-in-tests = true` in `clippy.toml` exempts `#[test]` functions and `#[cfg(test)]` modules from `indexing_slicing`; `arithmetic_side_effects` and `string_slice` have no such option, and helpers in an integration test (`tests/*.rs`, `tests/common/`) are not exempt either. Where test code needs them, put `#![expect(clippy::arithmetic_side_effects, reason = "...")]` (and the others) on that test module or integration test crate: an overflow or a bad index there panics, which fails the test, the outcome a test wants. Production code takes `checked_`, `saturating_` or `wrapping_` arithmetic chosen for each site, `get`, iterators or pattern matching for indexing, and `char_indices`, `split_at_checked` or `get` for string slices.
 
 There is no sync step: the lint tables stay hand-written, and only the floor is enforced. The manifest is parsed as TOML (see [Pinned code is executed code](docs/migration.md#pinned-code-is-executed-code)), so any spelling TOML allows is read the same way: `name = "level"` or `name = { level = "level", priority = N }` in the tool's table, `lints.rust.unsafe_code = …` in `[workspace]`, an inline tool table in `[workspace.lints]`, `unsafe_code.level = …` or a `[workspace.lints.rust.unsafe_code]` table. Only the level is read; Cargo validates `priority` and the other keys. A lint without a level, an unknown level and a manifest that is not valid TOML (a table or key defined twice included) fail validation instead of being read as missing. A group set to a lower level at a higher priority than a floor lint it contains (`pedantic = { level = "allow", priority = 1 }`) would still weaken that lint; the check does not resolve group membership, so review such entries.
+
+### AI attribution gate
+
+An opt-in pre-review that keeps AI attribution out of the repository's history. On every run it reads the pull request's commit list and flags `Co-Authored-By` trailers naming an AI tool (a shared word list, from Claude and Copilot to DeepSeek and Qwen; adding a tool is one edit in `src/ai-attribution.ts`), plus `Generated with`, `Assisted-By` and robot-emoji lines anywhere in a commit message. When at least one commit offends, it files one `CHANGES_REQUESTED` review that lists each offending commit with its attribution lines and quotes the repository's policy file verbatim. It never approves; a false positive costs a human dismissal, a missed trailer costs a policy violation in history.
+
+The review is deterministic and idempotent per head: a second run over the same offending commits does nothing, changed commits refile it (dismissing the superseded one), and a clean or opted-out head dismisses the gate's earlier review. Only reviews authored by the action's own identity are ever dismissed; another bot's or a human's review is left alone.
+
+A repository opts in through its configuration and owns the policy text:
+
+```json
+"aiAttribution": {
+  "policyPath": ".github/ai-policy.md",
+  "optOutLabel": "Review: Ignore"
+}
+```
+
+`policyPath` is the repository-relative file quoted in the review (`validate-repository` requires it to be a tracked file; see [`examples/ai-policy.md`](examples/ai-policy.md) for a starting point). `optOutLabel` names an existing label that opts a pull request out; adding it dismisses the gate's review.
+
+Wire the mode into a `pull_request_target` workflow so commits stay data and the checkout stays on the trusted default branch:
+
+```yaml
+jobs:
+  ai-attribution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: AsterCommunity/aster-automation@vX.Y
+        with:
+          mode: ai-attribution
+          token: ${{ steps.app-token.outputs.token }}
+          config-path: .github/aster-automation.json
+```
 
 ### Forge adoption issues
 

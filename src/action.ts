@@ -7,6 +7,7 @@
 import { appendFile, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import { runAiAttribution } from "./ai-attribution.ts";
 import { runCiDiagnostics } from "./ci-diagnostics.ts";
 import { syncClippyContractPull } from "./clippy-sync.ts";
 import { loadConfig } from "./config.ts";
@@ -27,6 +28,7 @@ const API_MODES = [
   "pr-automation",
   "ci-diagnostics",
   "pr-readiness",
+  "ai-attribution",
   "reconcile-repository",
   "milestone-dashboard",
   "sync-clippy-contract",
@@ -108,6 +110,11 @@ async function runWithApi(mode: string, config: Awaited<ReturnType<typeof loadCo
       const number = Number(event.inputs?.pull_request_number || event.pull_request?.number);
       if (!Number.isInteger(number) || number <= 0) throw new Error("pr-readiness requires a positive pull_request_number");
       return updateReadiness(client, { number }, config);
+    }
+    case "ai-attribution": {
+      const number = Number(event.inputs?.pull_request_number || event.pull_request?.number);
+      if (!Number.isInteger(number) || number <= 0) throw new Error("ai-attribution requires a positive pull_request_number");
+      return runAiAttribution({ client, number, config, workspace: requireEnv("GITHUB_WORKSPACE") });
     }
   }
 }

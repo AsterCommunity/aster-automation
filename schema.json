@@ -166,6 +166,16 @@
         "manifestPath": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative root Cargo.toml of the workspace; defaults to Cargo.toml" }
       }
     },
+    "aiAttribution": {
+      "type": "object",
+      "description": "Opt-in AI-attribution pre-review: the ai-attribution mode files one Request Changes review on pull requests whose commits carry AI attribution, quotes the policy file verbatim, and dismisses its review once the head is clean. See the README's AI attribution gate section",
+      "required": ["policyPath", "optOutLabel"],
+      "additionalProperties": false,
+      "properties": {
+        "policyPath": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative path of the policy text the review quotes, such as .github/ai-policy.md; must be a tracked file" },
+        "optOutLabel": { "$ref": "#/$defs/nonEmptyString", "description": "Existing label that opts a pull request out; the gate dismisses its review when the label is added" }
+      }
+    },
     "forgeAdoption": {
       "type": "object",
       "description": "AsterForge only: opt-in downstream repositories that get an adoption issue after a release batch is published (forge-adoption-issues mode)",

@@ -10,6 +10,7 @@
 import { isUnknownArray, property } from "./decode.ts";
 import type { Decoder } from "./decode.ts";
 import {
+  decodeAuthenticatedUser,
   decodeBranch,
   decodeCheckRun,
   decodeContentFile,
@@ -17,15 +18,18 @@ import {
   decodeIssueComment,
   decodeMilestone,
   decodeOpenPull,
+  decodePullCommit,
   decodePullFile,
   decodePullReference,
   decodePullRequest,
+  decodePullReview,
   decodeRepository,
   decodeTimelineEvent,
   decodeWorkflowJob,
   decodeWorkflowRun,
 } from "./github-types.ts";
 import type {
+  AuthenticatedUser,
   Branch,
   CheckRun,
   CheckRunRequest,
@@ -37,10 +41,13 @@ import type {
   LabelDefinitionRequest,
   Milestone,
   OpenPull,
+  PullCommit,
   PullFile,
   PullReference,
   PullRequest,
   PullRequestRequest,
+  PullReview,
+  PullReviewRequest,
   PutFileRequest,
   Repository,
   TimelineEvent,
@@ -72,6 +79,16 @@ export interface GitHubApi {
   ensureLabel(name: string, definition: LabelDefinitionRequest): Promise<void>;
   /** All changed files of a pull request. */
   listPullFiles(number: number): Promise<PullFile[]>;
+  /** All commits of a pull request, each with its full message. */
+  listPullCommits(number: number): Promise<PullCommit[]>;
+  /** All reviews of a pull request. */
+  listPullReviews(number: number): Promise<PullReview[]>;
+  /** Creates a pull request review. */
+  createPullReview(number: number, body: PullReviewRequest): Promise<unknown>;
+  /** Dismisses one pull request review with a reason. */
+  dismissPullReview(number: number, reviewId: number, message: string): Promise<unknown>;
+  /** The authenticated identity behind the client's token. */
+  getAuthenticatedUser(): Promise<AuthenticatedUser>;
   /** The current state of a pull request. */
   getPull(number: number): Promise<PullRequest>;
   /** All open pull requests. */
@@ -252,6 +269,26 @@ export class GitHubClient implements GitHubApi {
 
   listPullFiles(number: number): Promise<PullFile[]> {
     return this.paginate(this.repoPath(`/pulls/${number}/files`), decodePullFile);
+  }
+
+  listPullCommits(number: number): Promise<PullCommit[]> {
+    return this.paginate(this.repoPath(`/pulls/${number}/commits`), decodePullCommit);
+  }
+
+  listPullReviews(number: number): Promise<PullReview[]> {
+    return this.paginate(this.repoPath(`/pulls/${number}/reviews`), decodePullReview);
+  }
+
+  createPullReview(number: number, body: PullReviewRequest): Promise<unknown> {
+    return this.request("POST", this.repoPath(`/pulls/${number}/reviews`), body);
+  }
+
+  dismissPullReview(number: number, reviewId: number, message: string): Promise<unknown> {
+    return this.request("PUT", this.repoPath(`/pulls/${number}/reviews/${reviewId}/dismissals`), { message });
+  }
+
+  async getAuthenticatedUser(): Promise<AuthenticatedUser> {
+    return decodeAuthenticatedUser(await this.request("GET", "/user"), "/user");
   }
 
   async getPull(number: number): Promise<PullRequest> {
