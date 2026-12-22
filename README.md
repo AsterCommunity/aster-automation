@@ -251,7 +251,7 @@ There is no sync step: the lint tables stay hand-written, and only the floor is 
 
 An opt-in pre-review that keeps AI attribution out of the repository's history. On every run it reads the pull request's commit list and flags `Co-Authored-By` trailers naming an AI tool (a shared word list, from Claude and Copilot to DeepSeek and Qwen; adding a tool is one edit in `src/ai-attribution.ts`), plus `Generated with`, `Assisted-By` and robot-emoji lines anywhere in a commit message. When at least one commit offends, it files one `CHANGES_REQUESTED` review that lists each offending commit with its attribution lines and quotes the repository's policy file verbatim. It never approves; a false positive costs a human dismissal, a missed trailer costs a policy violation in history.
 
-The review is deterministic and idempotent per head: a second run over the same offending commits does nothing, changed commits refile it (dismissing the superseded one), and a clean or opted-out head dismisses the gate's earlier review. Only reviews authored by the action's own identity are ever dismissed; another bot's or a human's review is left alone.
+The review is deterministic and idempotent per head: a second run over the same offending commits does nothing, changed commits refile it (dismissing the superseded one), and a clean or opted-out head dismisses the gate's earlier review. The gate recognizes its own reviews by their marker line plus a bot author (GitHub reserves the `[bot]` suffix for apps and actions, the trust boundary the incident records use; an installation token cannot read `GET /user`), and never dismisses a review that lacks either.
 
 A repository opts in through its configuration and owns the policy text:
 

@@ -28,7 +28,6 @@ function defaults(): FakeBase {
     listPullReviews: missing("listPullReviews"),
     createPullReview: missing("createPullReview"),
     dismissPullReview: missing("dismissPullReview"),
-    getAuthenticatedUser: missing("getAuthenticatedUser"),
     getPull: missing("getPull"),
     listOpenPulls: missing("listOpenPulls"),
     getIssue: missing("getIssue"),

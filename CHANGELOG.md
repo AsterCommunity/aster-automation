@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The AI attribution gate no longer fails on startup with `GET /user failed (403): Resource not accessible by integration`. `GET /user` works with GitHub App user access tokens only (the REST fine-grained token table does not list installation access tokens), so the gate never needs its own identity: it now recognizes its reviews by the marker line their body starts with plus a `[bot]`-suffixed author, the same bot-author trust boundary the incident records use, and a review that lacks either is never dismissed.
+
 ## [0.1.10] - 2026-12-22
 
 ### Added

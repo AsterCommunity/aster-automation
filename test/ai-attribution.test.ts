@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { findAiAttribution, renderReviewBody, runAiAttribution } from "../src/ai-attribution.ts";
+import { findAiAttribution, renderReviewBody, REVIEW_MARKER, runAiAttribution } from "../src/ai-attribution.ts";
 import type { PullCommit, PullReview } from "../src/github-types.ts";
 import { fakeClient } from "./fake-client.ts";
 import { config } from "./fixture-config.ts";
@@ -14,7 +14,7 @@ function commit(sha: string, message: string): PullCommit {
 }
 
 function review(overrides: Partial<PullReview> = {}): PullReview {
-  return { id: 1, state: "CHANGES_REQUESTED", body: "a gate review", user: { login: "aster-automation[bot]" }, ...overrides };
+  return { id: 1, state: "CHANGES_REQUESTED", body: `${REVIEW_MARKER}\na gate review`, user: { login: "aster-automation[bot]" }, ...overrides };
 }
 
 function pull(overrides: { labels?: { name: string }[] } = {}) {
@@ -36,7 +36,6 @@ function client(recorder: { created: unknown[]; dismissed: string[] }, overrides
     getPull: async () => (overrides.labels ? pull({ labels: overrides.labels }) : pull()),
     listPullCommits: async () => overrides.commits ?? [],
     listPullReviews: async () => overrides.reviews ?? [],
-    getAuthenticatedUser: async () => ({ login: "aster-automation[bot]" }),
     createPullReview: async (_number: number, body: unknown) => {
       recorder.created.push(body);
       return {};
@@ -159,7 +158,7 @@ test("runAiAttribution refiles when the offending commits change", async () => {
   const outcome = await runAiAttribution({
     client: client(recorder, {
       commits: [commit("b".repeat(40), "More\n\nGenerated with Claude Code")],
-      reviews: [review({ id: 9, body: "an older gate review" })],
+      reviews: [review({ id: 9, body: `${REVIEW_MARKER}\nan older gate review` })],
     }),
     number: 517,
     config: gateConfig,
