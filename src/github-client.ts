@@ -10,7 +10,6 @@
 import { isUnknownArray, property } from "./decode.ts";
 import type { Decoder } from "./decode.ts";
 import {
-  decodeAuthenticatedUser,
   decodeBranch,
   decodeCheckRun,
   decodeContentFile,
@@ -29,7 +28,6 @@ import {
   decodeWorkflowRun,
 } from "./github-types.ts";
 import type {
-  AuthenticatedUser,
   Branch,
   CheckRun,
   CheckRunRequest,
@@ -87,8 +85,6 @@ export interface GitHubApi {
   createPullReview(number: number, body: PullReviewRequest): Promise<unknown>;
   /** Dismisses one pull request review with a reason. */
   dismissPullReview(number: number, reviewId: number, message: string): Promise<unknown>;
-  /** The authenticated identity behind the client's token. */
-  getAuthenticatedUser(): Promise<AuthenticatedUser>;
   /** The current state of a pull request. */
   getPull(number: number): Promise<PullRequest>;
   /** All open pull requests. */
@@ -285,10 +281,6 @@ export class GitHubClient implements GitHubApi {
 
   dismissPullReview(number: number, reviewId: number, message: string): Promise<unknown> {
     return this.request("PUT", this.repoPath(`/pulls/${number}/reviews/${reviewId}/dismissals`), { message });
-  }
-
-  async getAuthenticatedUser(): Promise<AuthenticatedUser> {
-    return decodeAuthenticatedUser(await this.request("GET", "/user"), "/user");
   }
 
   async getPull(number: number): Promise<PullRequest> {

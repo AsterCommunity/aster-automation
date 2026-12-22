@@ -236,21 +236,6 @@ export function decodePullReview(value: unknown, path: string) {
 /** A pull request review. */
 export type PullReview = ReturnType<typeof decodePullReview>;
 
-/**
- * Decodes the authenticated identity behind the client's token, so the AI
- * attribution gate recognizes its own reviews.
- *
- * @throws Error when `login` is missing.
- */
-export function decodeAuthenticatedUser(value: unknown, path: string) {
-  requireObject(value, path);
-  field(value, "login", `${path}.login`, string);
-  return value;
-}
-
-/** The authenticated identity behind the client's token. */
-export type AuthenticatedUser = ReturnType<typeof decodeAuthenticatedUser>;
-
 /** Body for creating a pull request review. */
 export interface PullReviewRequest {
   /** The review verdict; the automation only files `REQUEST_CHANGES`. */

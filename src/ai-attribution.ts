@@ -36,8 +36,8 @@ const ATTRIBUTION_LINES = [/^generated\s+with\b/i, /^assisted[-_ ]?by\b/i, /🤖
 /** `Co-Authored-By` trailers; capture group 1 is the name and email. */
 const CO_AUTHORED_LINE = /^co-authored-by:\s*(.+)$/gim;
 
-/** First line of the gate's review body; also identifies it to humans. */
-const REVIEW_MARKER = "<!-- aster-automation: ai-attribution -->";
+/** First line of the gate's review body; identifies the gate's own reviews. */
+export const REVIEW_MARKER = "<!-- aster-automation: ai-attribution -->";
 
 /** GitHub caps review bodies well below this; a runaway policy file throws. */
 const MAX_POLICY_CHARS = 50_000;
@@ -162,21 +162,26 @@ export async function runAiAttribution({ client, number, config, workspace }: {
 }): Promise<AiAttributionOutcome> {
   const gate = config.aiAttribution;
   if (!gate) throw new Error("mode ai-attribution requires the aiAttribution configuration section");
-  const [pull, commits, reviews, me, policy] = await Promise.all([
+  const [pull, commits, reviews, policy] = await Promise.all([
     client.getPull(number),
     client.listPullCommits(number),
     client.listPullReviews(number),
-    client.getAuthenticatedUser(),
     readPolicy(workspace, gate.policyPath),
   ]);
   const optedOut = pull.labels.some((label) => label.name === gate.optOutLabel);
   const findings = optedOut ? [] : findAiAttribution(commits);
   const body = findings.length > 0 ? renderReviewBody(findings, policy) : null;
-  // Only the gate's own Request Changes reviews participate; a pending
-  // review by the gate is invisible to this listing, and another bot's or a
-  // human's review is never dismissed.
+  // The gate's own reviews carry its marker and are authored by a bot
+  // account (GitHub reserves the `[bot]` suffix for apps and actions, the
+  // same trust boundary the incident records use), so an installation
+  // token — which cannot read `GET /user` — never needs its own identity.
+  // A pending review by the gate is invisible to this listing, and a
+  // review that lacks the marker or the bot author is never dismissed.
   const ours = reviews
-    .filter((review) => review.user?.login === me.login && review.state === "CHANGES_REQUESTED")
+    .filter((review) => review.state === "CHANGES_REQUESTED"
+      && typeof review.body === "string"
+      && review.body.startsWith(REVIEW_MARKER)
+      && review.user?.login?.endsWith("[bot]") === true)
     .sort((left, right) => right.id - left.id)[0];
   const base = { outcome: "ai_attribution_review", pull: number, sha: pull.head.sha, findings: findings.length, optedOut } as const;
   if (!body) {
