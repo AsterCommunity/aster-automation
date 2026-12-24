@@ -223,12 +223,12 @@ test("forgeAdoption configuration is validated", () => {
 });
 
 test("the release plan's publish order is the batch", () => {
-  const plan = decodeReleasePlan({ format_version: 1, plan: { changed: [], publish_order: [{ name: "aster_forge_db", version: "0.1.0-alpha.6" }] } });
+  const plan = decodeReleasePlan({ format_version: 2, base_commit: "a".repeat(40), plan: { changed: [], publish_order: [{ name: "aster_forge_db", version: "0.1.0-alpha.6" }] } });
   assert.deepEqual(plan.plan.publish_order, [{ name: "aster_forge_db", version: "0.1.0-alpha.6" }]);
-  assert.throws(() => decodeReleasePlan({ format_version: 2, plan: { publish_order: [] } }), /format_version must be 1/);
-  assert.throws(() => decodeReleasePlan({ format_version: 1, plan: { publish_order: [] } }), /publishes no crate/);
-  assert.throws(() => decodeReleasePlan({ format_version: 1, plan: { publish_order: [{ name: "x", version: "1" }] } }), /invalid version: 1/);
-  assert.throws(() => decodeReleasePlan({ format_version: 1, plan: { publish_order: [{ name: "a b", version: "1.0.0" }] } }), /name must be a crate name/);
+  assert.throws(() => decodeReleasePlan({ format_version: 1, plan: { publish_order: [] } }), /format_version must be 2/);
+  assert.throws(() => decodeReleasePlan({ format_version: 2, plan: { publish_order: [] } }), /publishes no crate/);
+  assert.throws(() => decodeReleasePlan({ format_version: 2, plan: { publish_order: [{ name: "x", version: "1" }] } }), /invalid version: 1/);
+  assert.throws(() => decodeReleasePlan({ format_version: 2, plan: { publish_order: [{ name: "a b", version: "1.0.0" }] } }), /name must be a crate name/);
 });
 
 test("changelog bullets keep their continuation lines and impact markers", () => {
@@ -277,7 +277,7 @@ async function withForge(body: (workspace: string, revisions: { first: string; s
   const workspace = await mkdtemp(join(tmpdir(), "aster-automation-forge-"));
   try {
     gitIn(workspace, "init", "-q");
-    const plan = (version: string) => JSON.stringify({ format_version: 1, plan: { publish_order: [{ name: "aster_forge_db", version }] } });
+    const plan = (version: string) => JSON.stringify({ format_version: 2, base_commit: "a".repeat(40), plan: { publish_order: [{ name: "aster_forge_db", version }] } });
     const first = await commitFiles(workspace, { "release-plan.json": plan("0.1.0-alpha.5"), "CHANGELOG.md": PREVIOUS_CHANGELOG }, "release one");
     await commitFiles(workspace, { "CHANGELOG.md": CHANGELOG, "src/lib.rs": "" }, "feature");
     const second = await commitFiles(workspace, { "release-plan.json": plan("0.1.0-alpha.6") }, "release two");
@@ -305,7 +305,7 @@ test("the first release uses the whole Unreleased section", async () => {
   try {
     gitIn(workspace, "init", "-q");
     await commitFiles(workspace, {
-      "release-plan.json": JSON.stringify({ format_version: 1, plan: { publish_order: [{ name: "aster_forge_db", version: "0.1.0" }] } }),
+      "release-plan.json": JSON.stringify({ format_version: 2, base_commit: "a".repeat(40), plan: { publish_order: [{ name: "aster_forge_db", version: "0.1.0" }] } }),
       "CHANGELOG.md": CHANGELOG,
     }, "first release");
     const read = readForgeRelease({ workspace, repository: FORGE, settings });

@@ -62,8 +62,8 @@ function plan(value: unknown, path: string) {
  * @throws Error naming the first invalid field, or when the plan publishes nothing.
  */
 export function decodeReleasePlan(value: unknown) {
-  field(value, "format_version", "format_version", (version: unknown): 1 => {
-    if (version !== 1) throw new Error("release plan format_version must be 1");
+  field(value, "format_version", "format_version", (version: unknown): 2 => {
+    if (version !== 2) throw new Error("release plan format_version must be 2");
     return version;
   });
   field(value, "plan", "plan", plan);
