@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The contributor notice (`contributorNotice`), run by the new `contributor-notice` mode from a `pull_request_target` workflow. On a pull request it posts the repository's tracked notice file verbatim as one comment starting with the marker `<!-- aster-automation: contributor-notice -->`, so contributors see the project's status, contribution requirements and maintenance state. It is idempotent per pull request: an unchanged notice writes nothing, a changed notice updates the automation's own comment in place, and only a bot-authored comment starting with the marker counts as the automation's own. `validate-repository` requires the configured `noticePath` to be a tracked file.
+
 ## [0.1.11] - 2026-12-23
 
 ### Fixed

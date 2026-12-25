@@ -58,6 +58,9 @@
     "milestones": []
   },
   "diagnosticHints": [],
+  "contributorNotice": {
+    "noticePath": ".github/contributor-notice.md"
+  },
   "messageClassificationGuard": {
     "paths": ["src/**/*.rs"]
   },

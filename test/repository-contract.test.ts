@@ -51,6 +51,7 @@ async function contractWorkspace({ rules, workflows, files, sources = {}, pin = 
     writeFileSync(join(workspace, file), "x\n");
   }
   if (config.aiAttribution) writeFileSync(join(workspace, config.aiAttribution.policyPath), "Contributors remain responsible.\n");
+  if (config.contributorNotice) writeFileSync(join(workspace, config.contributorNotice.noticePath), "Before you continue.\n");
   execFileSync("git", ["init", "-q"], { cwd: workspace });
   execFileSync("git", ["add", "-A"], { cwd: workspace });
   const minimal = { ...config, labels: { ...config.labels, rules }, workflows };
@@ -596,6 +597,24 @@ test("repository contract requires the aiAttribution policy file to be tracked",
     await assert.rejects(
       validateRepositoryContract({ workspace, config: minimal }),
       /aiAttribution\.policyPath matches no tracked file/,
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("repository contract requires the contributorNotice file to be tracked", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).automationPin, "c".repeat(40));
+    execFileSync("git", ["rm", "--cached", "-q", config.contributorNotice?.noticePath ?? ".github/contributor-notice.md"], { cwd: workspace });
+    await assert.rejects(
+      validateRepositoryContract({ workspace, config: minimal }),
+      /contributorNotice\.noticePath matches no tracked file/,
     );
   } finally {
     await rm(workspace, { recursive: true, force: true });

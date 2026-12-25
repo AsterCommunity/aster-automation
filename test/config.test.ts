@@ -98,3 +98,15 @@ test("messageClassificationGuard requires repository-relative path patterns", ()
   assert.throws(() => validateConfig(withGuard({ paths: ["../src/**/*.rs"] })), /messageClassificationGuard\.paths\[0\] must be repository-relative/);
   assert.throws(() => validateConfig(withGuard({ paths: [""] })), /must be a non-empty string/);
 });
+
+test("contributorNotice requires a repository-relative notice path and rejects unknown fields", () => {
+  const withNotice = (notice: unknown) => ({ ...config, contributorNotice: notice });
+  assert.deepEqual(validateConfig(withNotice({ noticePath: ".github/contributor-notice.md" })).contributorNotice, { noticePath: ".github/contributor-notice.md" });
+  assert.equal(validateConfig({ ...config, contributorNotice: undefined }).contributorNotice, undefined);
+  assert.throws(() => validateConfig(withNotice(true)), /contributorNotice must be an object/);
+  assert.throws(() => validateConfig(withNotice([])), /contributorNotice must be an object/);
+  assert.throws(() => validateConfig(withNotice({ noticepath: ".github/contributor-notice.md" })), /contributorNotice has unknown fields: noticepath/);
+  assert.throws(() => validateConfig(withNotice({ noticePath: "" })), /contributorNotice\.noticePath must be a non-empty string/);
+  assert.throws(() => validateConfig(withNotice({ noticePath: "/abs/notice.md" })), /contributorNotice\.noticePath must be repository-relative/);
+  assert.throws(() => validateConfig(withNotice({ noticePath: "../notice.md" })), /contributorNotice\.noticePath must be repository-relative/);
+});

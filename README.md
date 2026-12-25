@@ -15,6 +15,7 @@ The action owns reusable mechanics; each target repository owns its product-spec
 - Scheduled open-PR reconciliation that repairs missed events, fork routing gaps, stale labels, readiness reports, and tracking-issue lifecycle.
 - Deterministic milestone release-readiness dashboards and repository workflow/pin contract validation.
 - An opt-in AI-attribution gate that files one Request Changes review on a pull request whose commits carry AI attribution, quotes the repository's own policy, and dismisses itself once the head is clean; see [AI attribution gate](#ai-attribution-gate).
+- An opt-in contributor notice that posts the repository's own text as one comment on a pull request — contribution requirements, project status, or maintenance state — and updates that comment in place when the notice changes; see [Contributor notice](#contributor-notice).
 - Superseded-head cleanup and closed pull request recovery that terminate abandoned pending gates across the full PR history.
 - Configuration validation without runtime dependencies or generated bundles.
 - A shared clippy `disallowed-methods` contract that keeps raw SeaORM transaction, locking and error-inspection entry points behind their AsterForge replacements, keeps entities from creating tables, keeps code from reading the system clock directly and keeps SQL text on a path the database query metrics see, each entry gated by the locked version of the crate that ships its replacement (`aster_forge_db`, including `ExecuteSql` for raw `execute_unprepared`, `aster_forge_db_migration` for the `MigratorTrait` migration entry points and the entity DDL builders, or `aster_forge_utils` for the system clock reads; a direct `TimeSource::now` is gated on `aster_forge_db`, whose `clock::Clock` replaces every clock read).
@@ -51,6 +52,7 @@ Supported modes:
 - `ci-diagnostics`
 - `pr-readiness`
 - `ai-attribution` — runs the [AI attribution gate](#ai-attribution-gate) for the triggering pull request
+- `contributor-notice` — runs the [contributor notice](#contributor-notice) for the triggering pull request
 - `reconcile-repository`
 - `milestone-dashboard`
 - `sync-clippy-contract` — from a scheduled default-branch run, opens or refreshes the `aster-automation/clippy-contract` pull request when the managed `clippy.toml` block is out of date, and closes it once the default branch is in sync
@@ -66,6 +68,7 @@ Supported modes:
 - `validate-repository` with `testOnlyFeatureGuard` — additionally rejects test-only crate features in a shipping build; see [Test-only feature guard](#test-only-feature-guard)
 - `validate-repository` with `workspaceLintFloor` — additionally requires the root `Cargo.toml` to set every lint of [`contracts/workspace-lints.json`](contracts/workspace-lints.json) at its floor level or stricter; see [Workspace lint floor](#workspace-lint-floor)
 - `validate-repository` with `aiAttribution` — additionally requires the configured policy file to be a tracked file; see [AI attribution gate](#ai-attribution-gate)
+- `validate-repository` with `contributorNotice` — additionally requires the configured notice file to be a tracked file; see [Contributor notice](#contributor-notice)
 
 ### Workflow rules
 
@@ -275,6 +278,53 @@ jobs:
       - uses: AsterCommunity/aster-automation@vX.Y
         with:
           mode: ai-attribution
+          token: ${{ steps.app-token.outputs.token }}
+          config-path: .github/aster-automation.json
+```
+
+### Contributor notice
+
+An opt-in comment that tells a contributor what the project expects and where it stands. On a pull request, `contributor-notice` reads the repository-owned notice file from the checked-out trusted default branch and posts it verbatim as one comment beginning with the marker `<!-- aster-automation: contributor-notice -->`. The repository owns the text: contribution requirements, project status, maintenance state, review availability, anything a new pull request author should know.
+
+The comment is deterministic and idempotent per pull request. A rerun over an unchanged notice does nothing, changed notice text updates the automation's own comment in place instead of posting another, and only a bot-authored comment that starts with the marker counts as the automation's own — a marker copied into another comment is ignored and no person's comment is ever edited.
+
+A repository opts in through its configuration and owns the notice text:
+
+```json
+"contributorNotice": {
+  "noticePath": ".github/contributor-notice.md"
+}
+```
+
+`noticePath` is the repository-relative markdown file posted verbatim (`validate-repository` requires it to be a tracked file; see [`examples/contributor-notice.md`](examples/contributor-notice.md) for a starting point). The file must be non-empty and fit in a pull request comment (50,000 characters).
+
+Wire the mode into a `pull_request_target` workflow on `opened` so commits stay data and the checkout stays on the trusted default branch. Add `reopened` if a reopened pull request should pick up a notice published since it was opened; rerunning on other events is harmless because the comment updates in place. The token needs `pull-requests: write`:
+
+```yaml
+name: Contributor Notice
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+concurrency:
+  group: contributor-notice-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  notice:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: AsterCommunity/aster-automation@vX.Y
+        with:
+          mode: contributor-notice
           token: ${{ steps.app-token.outputs.token }}
           config-path: .github/aster-automation.json
 ```

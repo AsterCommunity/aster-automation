@@ -4,7 +4,7 @@ author: AsterCommunity
 
 inputs:
   mode:
-    description: "Operation to execute: pr-automation, ci-diagnostics, pr-readiness, reconcile-repository, milestone-dashboard, sync-clippy-contract, forge-adoption-issues, validate-config, validate-repository, or check-test-only-features"
+    description: "Operation to execute: pr-automation, ci-diagnostics, pr-readiness, ai-attribution, contributor-notice, reconcile-repository, milestone-dashboard, sync-clippy-contract, forge-adoption-issues, validate-config, validate-repository, or check-test-only-features"
     required: true
   token:
     description: GitHub token or GitHub App installation token

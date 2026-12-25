@@ -11,6 +11,7 @@ import { runAiAttribution } from "./ai-attribution.ts";
 import { runCiDiagnostics } from "./ci-diagnostics.ts";
 import { syncClippyContractPull } from "./clippy-sync.ts";
 import { loadConfig } from "./config.ts";
+import { runContributorNotice } from "./contributor-notice.ts";
 import { runForgeAdoption } from "./forge-adoption.ts";
 import { GitHubClient } from "./github-client.ts";
 import { decodeActionEvent } from "./github-types.ts";
@@ -29,6 +30,7 @@ const API_MODES = [
   "ci-diagnostics",
   "pr-readiness",
   "ai-attribution",
+  "contributor-notice",
   "reconcile-repository",
   "milestone-dashboard",
   "sync-clippy-contract",
@@ -115,6 +117,11 @@ async function runWithApi(mode: string, config: Awaited<ReturnType<typeof loadCo
       const number = Number(event.inputs?.pull_request_number || event.pull_request?.number);
       if (!Number.isInteger(number) || number <= 0) throw new Error("ai-attribution requires a positive pull_request_number");
       return runAiAttribution({ client, number, config, workspace: requireEnv("GITHUB_WORKSPACE") });
+    }
+    case "contributor-notice": {
+      const number = Number(event.inputs?.pull_request_number || event.pull_request?.number);
+      if (!Number.isInteger(number) || number <= 0) throw new Error("contributor-notice requires a positive pull_request_number");
+      return runContributorNotice({ client, number, config, workspace: requireEnv("GITHUB_WORKSPACE") });
     }
   }
 }

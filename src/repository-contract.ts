@@ -10,8 +10,9 @@
  * clippy contract block to be in sync, the configured Rust files to pass the
  * message-classification guard and (once the repository locks the
  * `aster_forge_db` release it applies to) the clock reading guard, the
- * shipping workspace members to enable no test-only feature and the root
- * manifest to meet the workspace lint floor.
+ * shipping workspace members to enable no test-only feature, the root
+ * manifest to meet the workspace lint floor, and the configured AI policy
+ * and contributor notice files to be tracked.
  */
 
 import { readdir, readFile } from "node:fs/promises";
@@ -217,6 +218,9 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
   }
   if (config.aiAttribution && !trackedFiles.includes(config.aiAttribution.policyPath)) {
     throw new Error(`aiAttribution.policyPath matches no tracked file: ${config.aiAttribution.policyPath}`);
+  }
+  if (config.contributorNotice && !trackedFiles.includes(config.contributorNotice.noticePath)) {
+    throw new Error(`contributorNotice.noticePath matches no tracked file: ${config.contributorNotice.noticePath}`);
   }
   const clippy = config.clippyContract
     ? await validateClippyContractFile({ workspace, path: config.clippyContract.path })

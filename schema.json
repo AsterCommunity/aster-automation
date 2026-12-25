@@ -176,6 +176,15 @@
         "optOutLabel": { "$ref": "#/$defs/nonEmptyString", "description": "Existing label that opts a pull request out; the gate dismisses its review when the label is added" }
       }
     },
+    "contributorNotice": {
+      "type": "object",
+      "description": "Opt-in contributor notice: the contributor-notice mode posts the repository-owned notice as one comment on a pull request and updates it in place when the notice changes. See the README's Contributor notice section",
+      "required": ["noticePath"],
+      "additionalProperties": false,
+      "properties": {
+        "noticePath": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative path of the markdown notice posted on pull requests, such as .github/contributor-notice.md; must be a tracked file" }
+      }
+    },
     "forgeAdoption": {
       "type": "object",
       "description": "AsterForge only: opt-in downstream repositories that get an adoption issue after a release batch is published (forge-adoption-issues mode)",
