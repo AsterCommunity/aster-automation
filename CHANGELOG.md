@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-25
+
 ### Added
 
 - The contributor notice (`contributorNotice`), run by the new `contributor-notice` mode from a `pull_request_target` workflow. On a pull request it posts the repository's tracked notice file verbatim as one comment starting with the marker `<!-- aster-automation: contributor-notice -->`, so contributors see the project's status, contribution requirements and maintenance state. It is idempotent per pull request: an unchanged notice writes nothing, a changed notice updates the automation's own comment in place, and only a bot-authored comment starting with the marker counts as the automation's own. `validate-repository` requires the configured `noticePath` to be a tracked file.
@@ -139,7 +141,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.11...HEAD
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.12...HEAD
+[0.1.12]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.8...v0.1.9
