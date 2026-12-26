@@ -228,7 +228,9 @@ Each repository writes its own `[workspace.lints]` in the root `Cargo.toml`, and
   "allow_attributes": "deny", "allow_attributes_without_reason": "deny",
   "cast_possible_truncation": "deny", "cast_sign_loss": "deny",
   "undocumented_unsafe_blocks": "deny", "multiple_unsafe_ops_per_block": "deny",
-  "arithmetic_side_effects": "deny", "indexing_slicing": "deny", "string_slice": "deny"
+  "arithmetic_side_effects": "deny", "indexing_slicing": "deny", "string_slice": "deny",
+  "let_underscore_must_use": "deny", "let_underscore_future": "deny", "unused_result_ok": "deny",
+  "significant_drop_in_scrutinee": "deny", "dbg_macro": "deny", "wildcard_enum_match_arm": "deny"
 }
 ```
 
@@ -246,7 +248,7 @@ Cargo.toml [workspace.lints] is below the AsterCommunity lint floor (...); a rep
 [workspace.lints.clippy] cast_sign_loss is missing; add cast_sign_loss = "deny" or stricter
 ```
 
-Test code meets the floor too, since Cargo applies `[workspace.lints]` to every target. `allow-indexing-slicing-in-tests = true` in `clippy.toml` exempts `#[test]` functions and `#[cfg(test)]` modules from `indexing_slicing`; `arithmetic_side_effects` and `string_slice` have no such option, and helpers in an integration test (`tests/*.rs`, `tests/common/`) are not exempt either. Where test code needs them, put `#![expect(clippy::arithmetic_side_effects, reason = "...")]` (and the others) on that test module or integration test crate: an overflow or a bad index there panics, which fails the test, the outcome a test wants. Production code takes `checked_`, `saturating_` or `wrapping_` arithmetic chosen for each site, `get`, iterators or pattern matching for indexing, and `char_indices`, `split_at_checked` or `get` for string slices.
+Test code meets the floor too, since Cargo applies `[workspace.lints]` to every target. `allow-indexing-slicing-in-tests = true` in `clippy.toml` exempts `#[test]` functions and `#[cfg(test)]` modules from `indexing_slicing`; `arithmetic_side_effects` and `string_slice` have no such option, and helpers in an integration test (`tests/*.rs`, `tests/common/`) are not exempt either. Where test code needs them, put `#![expect(clippy::arithmetic_side_effects, reason = "...")]` (and the others) on that test module or integration test crate: an overflow or a bad index there panics, which fails the test, the outcome a test wants. Production code takes `checked_`, `saturating_` or `wrapping_` arithmetic chosen for each site, `get`, iterators or pattern matching for indexing, and `char_indices`, `split_at_checked` or `get` for string slices. The last six lints catch values dropped silently (`let_underscore_must_use`, `let_underscore_future`, `unused_result_ok`), a lock guard held across a `match` or `if let` body (`significant_drop_in_scrutinee`), a leftover `dbg!` (`dbg_macro`) and a wildcard arm that hides a variant added later (`wildcard_enum_match_arm`); test code exempts them the same way, by a file-level `#![expect(clippy::<lint>, reason = "...")]`.
 
 There is no sync step: the lint tables stay hand-written, and only the floor is enforced. The manifest is parsed as TOML (see [Pinned code is executed code](docs/migration.md#pinned-code-is-executed-code)), so any spelling TOML allows is read the same way: `name = "level"` or `name = { level = "level", priority = N }` in the tool's table, `lints.rust.unsafe_code = …` in `[workspace]`, an inline tool table in `[workspace.lints]`, `unsafe_code.level = …` or a `[workspace.lints.rust.unsafe_code]` table. Only the level is read; Cargo validates `priority` and the other keys. A lint without a level, an unknown level and a manifest that is not valid TOML (a table or key defined twice included) fail validation instead of being read as missing. A group set to a lower level at a higher priority than a floor lint it contains (`pedantic = { level = "allow", priority = 1 }`) would still weaken that lint; the check does not resolve group membership, so review such entries.
 

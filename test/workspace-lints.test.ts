@@ -87,6 +87,12 @@ test("the bundled floor is the organization minimum, without pedantic", async ()
       arithmetic_side_effects: "deny",
       indexing_slicing: "deny",
       string_slice: "deny",
+      let_underscore_must_use: "deny",
+      let_underscore_future: "deny",
+      unused_result_ok: "deny",
+      significant_drop_in_scrutinee: "deny",
+      dbg_macro: "deny",
+      wildcard_enum_match_arm: "deny",
     },
   });
 });

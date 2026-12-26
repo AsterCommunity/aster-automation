@@ -283,7 +283,7 @@ test("the committed fixture repository satisfies the contract", async () => {
         { crate: "aster_forge_audit", features: ["test-support"], reason: "not in Cargo.lock" },
       ],
     });
-    assert.deepEqual(result.workspaceLintFloor, { outcome: "validated_workspace_lints", manifestPath: "Cargo.toml", checked: 12 });
+    assert.deepEqual(result.workspaceLintFloor, { outcome: "validated_workspace_lints", manifestPath: "Cargo.toml", checked: 18 });
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

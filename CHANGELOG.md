@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Workspace lint floor: `clippy::let_underscore_must_use`, `clippy::let_underscore_future`, `clippy::unused_result_ok`, `clippy::significant_drop_in_scrutinee`, `clippy::dbg_macro` and `clippy::wildcard_enum_match_arm` are `deny` (#43). Each catches a defect class that applies to any product: a value that must be used is dropped, a future is dropped without running, an error is discarded with `.ok();`, a lock guard stays held across a `match` or `if let` body, a `dbg!` is left in shipped code, and a `_ =>` arm silently takes a variant added later. AsterForge already adopts them (AsterCommunity/AsterForge#688), so the floor is proven on the pinned toolchains before a repository moves its pin. Test code is exempted the same way as the other floor lints, by a file-level `#![expect(clippy::<lint>, reason = "...")]`.
+
 ## [0.1.12] - 2026-12-25
 
 ### Added
