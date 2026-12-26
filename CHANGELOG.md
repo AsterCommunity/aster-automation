@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workspace lint floor: `clippy::let_underscore_must_use`, `clippy::let_underscore_future`, `clippy::unused_result_ok`, `clippy::significant_drop_in_scrutinee`, `clippy::dbg_macro` and `clippy::wildcard_enum_match_arm` are `deny` (#43). Each catches a defect class that applies to any product: a value that must be used is dropped, a future is dropped without running, an error is discarded with `.ok();`, a lock guard stays held across a `match` or `if let` body, a `dbg!` is left in shipped code, and a `_ =>` arm silently takes a variant added later. AsterForge already adopts them (AsterCommunity/AsterForge#688), so the floor is proven on the pinned toolchains before a repository moves its pin. Test code is exempted the same way as the other floor lints, by a file-level `#![expect(clippy::<lint>, reason = "...")]`.
 - Test-only feature contract entry for `tokio` `test-util`, from `0.2.0`, the first release with the feature (#51). It exposes `tokio::time::pause`/`advance` and `#[tokio::test(start_paused = true)]`; products enable it in `[dev-dependencies]` only, and a normal dependency that enables it now fails `validate-repository` like any other listed test-only feature. `since` works for a third-party crate as for `aster_forge_*`: a locked copy below `since` is skipped.
 
+### Fixed
+
+- `sync-clippy-contract` and `validate-repository` omit clippy contract entries whose root crate is not in the repository's `Cargo.lock` (#50). Clippy warned about every such path it could not resolve in a crate without that dependency; the omitted entries are listed in the sync pull request body, and come back on the next sync once the dependency is locked. `std`, `core` and `alloc` are always kept, and package names are compared after `-` → `_` normalisation (`sea-orm` → `sea_orm`).
+
 ## [0.1.12] - 2026-12-25
 
 ### Added

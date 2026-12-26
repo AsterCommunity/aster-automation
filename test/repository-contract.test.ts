@@ -108,7 +108,7 @@ test("repository contract enforces the opt-in clippy contract", async () => {
     files: ["src/live.rs"],
   });
   try {
-    writeFileSync(join(workspace, "Cargo.lock"), "version = 4\n\n[[package]]\nname = \"aster_forge_db\"\nversion = \"99.0.0\"\n");
+    writeFileSync(join(workspace, "Cargo.lock"), "version = 4\n\n[[package]]\nname = \"aster_forge_db\"\nversion = \"99.0.0\"\n\n[[package]]\nname = \"sea-orm\"\nversion = \"9.9.9\"\n\n[[package]]\nname = \"sea-orm-migration\"\nversion = \"9.9.9\"\n");
     const enforced = { ...minimal, clippyContract: { path: "clippy.toml" } };
     await assert.rejects(validateRepositoryContract({ workspace, config: enforced }), /clippy\.toml managed disallowed-methods block is out of sync/);
     assert.equal((await validateRepositoryContract({ workspace, config: minimal })).clippyContract, null);
