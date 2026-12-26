@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-27
+
 ### Added
 
 - Shared Codecov configuration contract (`codecovContract`), [`contracts/codecov.yml`](contracts/codecov.yml) (#57): `validate-repository` requires a reporting repository's `codecov.yml` to equal the contract byte for byte, declaring the `codecov/patch` gate's thresholds in-repo instead of leaving them in Codecov's defaults. It sets `coverage.status.patch.default.target: auto` and `coverage.status.project.default.target: auto`, `codecov.require_ci_to_pass: true`, `rust` and `frontend` flags with `carryforward: true`, and an `ignore` list for generated code and fixtures. The configured path must be one Codecov reads a repository YAML from (root, `dev/` or `.github/`, named `codecov.yml` or `.codecov.yml`). `scripts/codecov-contract.ts sync <repository>` copies the contract in; the shared review guideline `contracts/review/coverage.md` is keyed on `codecov.yml`.
@@ -158,6 +160,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.14...HEAD
+[0.1.14]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.13...v0.1.14
 [Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.13...HEAD
 [0.1.13]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.11...v0.1.12
