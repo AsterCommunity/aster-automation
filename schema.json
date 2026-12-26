@@ -91,6 +91,14 @@
         "path": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative deny.toml path; defaults to deny.toml" }
       }
     },
+    "codecovContract": {
+      "type": "object",
+      "description": "Opt-in check that codecov.yml equals the shared contracts/codecov.yml. See the README's codecov contract section",
+      "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative codecov.yml path; defaults to codecov.yml" }
+      }
+    },
     "messageClassificationGuard": {
       "type": "object",
       "description": "Opt-in check that the matching tracked Rust files do not classify errors by their message text; see the README's Message classification guard section",

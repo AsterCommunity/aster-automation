@@ -62,6 +62,18 @@ test("cargoDenyBans takes an optional repository-relative deny.toml and rejects 
   assert.throws(() => validateConfig(withBans({ path: "../deny.toml" })), /cargoDenyBans\.path must be repository-relative/);
 });
 
+test("codecovContract takes an optional repository-relative codecov.yml and rejects unknown fields", () => {
+  const withCodecov = (codecov: unknown) => ({ ...config, codecovContract: codecov });
+  assert.deepEqual(validateConfig(withCodecov({})).codecovContract, {});
+  assert.deepEqual(validateConfig(withCodecov({ path: "config/codecov.yml" })).codecovContract, { path: "config/codecov.yml" });
+  assert.equal(validateConfig(config).codecovContract, undefined);
+  assert.throws(() => validateConfig(withCodecov(true)), /codecovContract must be an object/);
+  assert.throws(() => validateConfig(withCodecov([])), /codecovContract must be an object/);
+  assert.throws(() => validateConfig(withCodecov({ file: "codecov.yml" })), /codecovContract has unknown fields: file/);
+  assert.throws(() => validateConfig(withCodecov({ path: "/abs/codecov.yml" })), /codecovContract\.path must be repository-relative/);
+  assert.throws(() => validateConfig(withCodecov({ path: "../codecov.yml" })), /codecovContract\.path must be repository-relative/);
+});
+
 test("testOnlyFeatureGuard takes an optional repository-relative manifest and unique exclusions", () => {
   const withGuard = (guard: unknown) => ({ ...config, testOnlyFeatureGuard: guard });
   assert.deepEqual(validateConfig(withGuard({})).testOnlyFeatureGuard, {});

@@ -8,7 +8,8 @@
  * or a release tag, see {@link automationPinIssue}), every
  * configured path pattern to match a tracked file, and (when configured) the
  * clippy contract block to be in sync, the configured `deny.toml` to carry the
- * cargo-deny bans contract, the configured Rust files to pass the
+ * cargo-deny bans contract, the configured `codecov.yml` to equal the shared
+ * codecov contract, the configured Rust files to pass the
  * message-classification guard and (once the repository locks the
  * `aster_forge_db` release it applies to) the clock reading guard, the
  * shipping workspace members to enable no test-only feature, the root
@@ -23,6 +24,8 @@ import { join } from "node:path";
 import { deadPathPatterns } from "./automation-core.ts";
 import { checkCargoDenyBans } from "./cargo-deny-bans.ts";
 import type { CargoDenyBanValidation } from "./cargo-deny-bans.ts";
+import { checkCodecovContract } from "./codecov-contract.ts";
+import type { CodecovContractValidation } from "./codecov-contract.ts";
 import { validateClippyContractFile } from "./clippy-contract.ts";
 import { validateClockReadings } from "./clock-readings.ts";
 import type { ClockReadingValidation } from "./clock-readings.ts";
@@ -63,6 +66,7 @@ export interface RepositoryContractResult {
   deadPathPatterns: number;
   clippyContract: ClippyValidation | null;
   cargoDenyBans: CargoDenyBanValidation | null;
+  codecovContract: CodecovContractValidation | null;
   messageClassification: MessageClassificationValidation | null;
   clockReadings: ClockReadingValidation | null;
   testOnlyFeatures: TestOnlyFeatureValidation | null;
@@ -232,6 +236,9 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
   const cargoDeny = config.cargoDenyBans
     ? await checkCargoDenyBans({ workspace, path: config.cargoDenyBans.path ?? "deny.toml" })
     : null;
+  const codecov = config.codecovContract
+    ? await checkCodecovContract({ workspace, path: config.codecovContract.path ?? "codecov.yml" })
+    : null;
   const messageClassification = config.messageClassificationGuard
     ? await validateMessageClassification({ workspace, patterns: config.messageClassificationGuard.paths, trackedFiles })
     : null;
@@ -261,6 +268,7 @@ export async function validateRepositoryContract({ workspace, config }: { worksp
     deadPathPatterns: dead.length,
     clippyContract: clippy,
     cargoDenyBans: cargoDeny,
+    codecovContract: codecov,
     messageClassification,
     clockReadings,
     testOnlyFeatures,
