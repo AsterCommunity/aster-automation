@@ -464,6 +464,26 @@ test("the shipped contract is valid and sorted by introduction", async () => {
   assert.ok(dbOnly("0.1.0-alpha.7").includes("sea_orm::TransactionTrait::begin"));
   assert.ok(dbOnly("0.1.0-beta.1").includes("sea_orm::ConnectionTrait::execute_unprepared"));
   assert.ok(dbOnly("local").includes("sea_orm::ConnectionTrait::execute_unprepared"));
+  // Bulk writes go through KeyOrdered, which the aster_forge_db beta.1 release ships (AsterForge #543):
+  // a product on alpha.6 keeps its block; one that locks beta.1 gets all six entries.
+  const bulkWrites = [
+    "sea_orm::EntityTrait::delete_many",
+    "sea_orm::EntityTrait::update_many",
+    "sea_orm::Delete::many",
+    "sea_orm::Update::many",
+    "sea_orm::sea_query::Query::delete",
+    "sea_orm::sea_query::Query::update",
+  ];
+  const bulk = shipped.entries.filter((entry) => bulkWrites.includes(entry.path));
+  assert.deepEqual(bulk.map((entry) => entry.path), bulkWrites);
+  for (const entry of bulk) {
+    assert.equal(entry.crate, "aster_forge_db");
+    assert.equal(entry.since, "0.1.0-beta.1");
+    assert.match(entry.reason, /^use aster_forge_db::lock::KeyOrdered: .*AsterCommunity\/AsterForge#543\)$/);
+  }
+  assert.ok(bulkWrites.every((path) => !dbOnly("0.1.0-alpha.6").includes(path)));
+  assert.ok(bulkWrites.every((path) => dbOnly("0.1.0-beta.1").includes(path)));
+  assert.ok(bulkWrites.every((path) => dbOnly("local").includes(path)));
   assert.throws(() => validateClippyContract({ ...shipped, entries: [...shipped.entries, item(shipped.entries, 0)] }), /twice/);
   assert.throws(() => validateClippyContract({ ...shipped, entries: [{ path: "begin", reason: "x", since: "0.1.0" }] }), /not a Rust path/);
 });
