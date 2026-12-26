@@ -55,7 +55,7 @@ async function guardError(...args: Parameters<typeof guard>): Promise<string> {
   return message;
 }
 
-test("the bundled contract lists the AsterForge test-only features from the release that ships each", async () => {
+test("the bundled contract lists the test-only features from the release that ships each", async () => {
   const bundled = await loadTestOnlyFeatureContract();
   assert.deepEqual(bundled.entries, [
     { crate: "aster_forge_db", features: ["test-support", "database-container-tests"], since: "0.1.0-alpha.6" },
@@ -73,6 +73,7 @@ test("the bundled contract lists the AsterForge test-only features from the rele
     { crate: "aster_forge_tasks", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "aster_forge_runtime", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "aster_forge_audit", features: ["test-support"], since: "0.1.0-beta.1" },
+    { crate: "tokio", features: ["test-util"], since: "0.2.0" },
   ]);
 });
 
@@ -317,6 +318,40 @@ test("in the crate's own workspace, dev-dependency use passes and a normal depen
   );
   assert.match(message, /\naster_forge_audit: aster_forge_db 0\.1\.0 feature "test-support" via aster_forge_audit\/default -> aster_forge_audit v0\.1\.0 -> aster_forge_db\/test-support$/);
   assert.doesNotMatch(message, /\naster_forge_db: /);
+});
+
+test("tokio test-util is a test-only feature of a third-party crate: dev-dependencies pass, a shipping dependency fails", async () => {
+  const tokio = (version: string): RegistryCrate => ({ name: "tokio", version, features: { default: [], "test-util": [], time: [] } });
+  const withTokio = validateTestOnlyFeatureContract({
+    version: 1,
+    entries: [{ crate: "tokio", features: ["test-util"], since: "0.2.0" }],
+  });
+  // [dev-dependencies]: resolver 2 keeps the feature out of shipping builds.
+  const dev = await guard(
+    [{ name: "app", manifest: "[dev-dependencies]\ntokio = { version = \"=1.54.2\", features = [\"test-util\"] }\n" }],
+    { registry: [tokio("1.54.2")], guardContract: withTokio },
+  );
+  assert.deepEqual(dev.checked, [{ crate: "tokio", version: "1.54.2", local: false, spec: "tokio", features: ["test-util"] }]);
+  assert.deepEqual(dev.skipped, []);
+  // In [dependencies] the feature reaches every shipping build.
+  const message = await guardError(
+    [{ name: "app", manifest: "[dependencies]\ntokio = { version = \"=1.54.2\", features = [\"test-util\"] }\n" }],
+    { registry: [tokio("1.54.2")], guardContract: withTokio },
+  );
+  assert.match(message, /\napp: tokio 1\.54\.2 feature "test-util" via app\/default -> app v0\.1\.0 -> tokio\/test-util$/);
+  // A member feature that forwards it fails too.
+  const forwarded = await guardError(
+    [{ name: "app", manifest: "[features]\nfake-clock = [\"tokio/test-util\"]\n\n[dependencies]\ntokio = { version = \"=1.54.2\" }\n" }],
+    { registry: [tokio("1.54.2")], guardContract: withTokio },
+  );
+  assert.match(forwarded, /\napp: tokio 1\.54\.2 feature "test-util" via app\/fake-clock -> tokio\/test-util$/);
+  // A registry copy older than the release that has the feature is not checked.
+  const below = await guard(
+    [{ name: "app", manifest: "[dependencies]\ntokio = { version = \"=0.1.22\", features = [\"test-util\"] }\n" }],
+    { registry: [tokio("0.1.22")], guardContract: withTokio },
+  );
+  assert.deepEqual(below.checked, []);
+  assert.deepEqual(below.skipped, [{ crate: "tokio", features: ["test-util"], reason: "locked 0.1.22, below 0.2.0" }]);
 });
 
 test("the guard rejects resolver 1, unknown exclusions, a missing lockfile and a missing cargo", async () => {
