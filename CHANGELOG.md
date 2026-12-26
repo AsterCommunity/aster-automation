@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-26
+
 ### Added
 
 - Workspace lint floor: `clippy::let_underscore_must_use`, `clippy::let_underscore_future`, `clippy::unused_result_ok`, `clippy::significant_drop_in_scrutinee`, `clippy::dbg_macro` and `clippy::wildcard_enum_match_arm` are `deny` (#43). Each catches a defect class that applies to any product: a value that must be used is dropped, a future is dropped without running, an error is discarded with `.ok();`, a lock guard stays held across a `match` or `if let` body, a `dbg!` is left in shipped code, and a `_ =>` arm silently takes a variant added later. AsterForge already adopts them (AsterCommunity/AsterForge#688), so the floor is proven on the pinned toolchains before a repository moves its pin. Test code is exempted the same way as the other floor lints, by a file-level `#![expect(clippy::<lint>, reason = "...")]`.
@@ -152,7 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.12...HEAD
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.13...HEAD
+[0.1.13]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.9...v0.1.10
