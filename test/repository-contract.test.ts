@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -148,6 +148,38 @@ test("repository contract runs the opt-in cargo-deny bans check", async () => {
     await assert.rejects(
       validateRepositoryContract({ workspace, config: { ...minimal, cargoDenyBans: { path: "config/deny.toml" } } }),
       /^Error: cargo-deny bans: config\/deny\.toml does not exist$/,
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("repository contract runs the opt-in codecov contract check", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).codecovContract, null);
+    await assert.rejects(
+      validateRepositoryContract({ workspace, config: { ...minimal, codecovContract: {} } }),
+      /^Error: codecov contract: codecov\.yml does not exist$/,
+    );
+    writeFileSync(join(workspace, "codecov.yml"), "codecov:\n  require_ci_to_pass: false\n");
+    await assert.rejects(
+      validateRepositoryContract({ workspace, config: { ...minimal, codecovContract: {} } }),
+      /codecov\.yml differs from the shared AsterCommunity codecov contract \(.*\); run `node scripts\/codecov-contract\.ts sync <repository>`/,
+    );
+    writeFileSync(join(workspace, "codecov.yml"), await readFile(fileURLToPath(new URL("../contracts/codecov.yml", import.meta.url)), "utf8"));
+    assert.deepEqual((await validateRepositoryContract({ workspace, config: { ...minimal, codecovContract: {} } })).codecovContract, {
+      outcome: "validated_codecov_contract",
+      path: "codecov.yml",
+    });
+    // A configured path is read instead of the root codecov.yml.
+    await assert.rejects(
+      validateRepositoryContract({ workspace, config: { ...minimal, codecovContract: { path: ".github/codecov.yml" } } }),
+      /^Error: codecov contract: \.github\/codecov\.yml does not exist$/,
     );
   } finally {
     await rm(workspace, { recursive: true, force: true });
@@ -323,6 +355,7 @@ test("the committed fixture repository satisfies the contract", async () => {
     });
     assert.deepEqual(result.workspaceLintFloor, { outcome: "validated_workspace_lints", manifestPath: "Cargo.toml", checked: 18 });
     assert.deepEqual(result.cargoDenyBans, { outcome: "validated_cargo_deny_bans", path: "deny.toml", checked: 1 });
+    assert.deepEqual(result.codecovContract, { outcome: "validated_codecov_contract", path: "codecov.yml" });
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

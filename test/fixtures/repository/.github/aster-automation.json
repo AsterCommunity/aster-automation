@@ -69,5 +69,6 @@
   },
   "testOnlyFeatureGuard": {},
   "workspaceLintFloor": {},
-  "cargoDenyBans": {}
+  "cargoDenyBans": {},
+  "codecovContract": {}
 }

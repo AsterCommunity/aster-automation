@@ -68,6 +68,7 @@ Supported modes:
 - `validate-repository` with `testOnlyFeatureGuard` — additionally rejects test-only crate features in a shipping build; see [Test-only feature guard](#test-only-feature-guard)
 - `validate-repository` with `workspaceLintFloor` — additionally requires the root `Cargo.toml` to set every lint of [`contracts/workspace-lints.json`](contracts/workspace-lints.json) at its floor level or stricter; see [Workspace lint floor](#workspace-lint-floor)
 - `validate-repository` with `cargoDenyBans` — additionally requires the repository's `deny.toml` `[bans]` table to carry every crate of [`contracts/cargo-deny-bans.json`](contracts/cargo-deny-bans.json) with its allowed wrappers; see [cargo-deny bans](#cargo-deny-bans)
+- `validate-repository` with `codecovContract` — additionally requires the repository's `codecov.yml` to equal [`contracts/codecov.yml`](contracts/codecov.yml), the shared Codecov thresholds, flags and ignore list; see [codecov contract](#codecov-contract)
 - `validate-repository` with `aiAttribution` — additionally requires the configured policy file to be a tracked file; see [AI attribution gate](#ai-attribution-gate)
 - `validate-repository` with `contributorNotice` — additionally requires the configured notice file to be a tracked file; see [Contributor notice](#contributor-notice)
 
@@ -272,6 +273,24 @@ Enable the check in `validate-repository`:
 
 `path` (default `deny.toml`) names another `deny.toml`; unknown fields are rejected. The check reads the `[bans]` table's `deny` list in every form cargo-deny accepts (`[[bans.deny]]` with `name` or `crate`, an inline table, or a bare string) and fails, naming the entry to add, when a contract crate is missing, its entry lacks one of the allowed wrappers, its wrappers include a crate the contract does not allow (an extra wrapper would let the repository's own crate depend on the banned crate directly), or the entry carries a `version` requirement (it would ban only matching versions, not the crate). Each matching entry is checked on its own, because cargo-deny applies every one of them and a bare string next to a complete entry still bans every edge. Extra bans the repository adds are left alone.
 
+### codecov contract
+
+[`contracts/codecov.yml`](contracts/codecov.yml) is the organization's Codecov configuration, carried by every repository that reports coverage as its root `codecov.yml` unchanged. A merge-blocking `codecov/patch` gate whose thresholds live only in Codecov's defaults is unauditable; the shared file states them in the repository: `coverage.status.patch.default.target: auto` and `coverage.status.project.default.target: auto` (the patch must not fall below the project's existing coverage), `codecov.require_ci_to_pass: true`, the `rust` and `frontend` flags with `carryforward: true` (a flag a path-filtered workflow does not upload keeps its previous coverage instead of dropping out), and an `ignore` list for generated code and fixtures (`**/*.generated.ts`, `**/generated/**`, `**/fixtures/**`). Codecov reads the YAML from the branch being tested, so a pull request's own copy is its gate; the contract check holds that copy to the shared file.
+
+Enable the check in `validate-repository`:
+
+```json
+"codecovContract": {}
+```
+
+`path` (default `codecov.yml`) names the file within the locations Codecov reads a repository YAML from: `codecov.yml` or `.codecov.yml` in the repository root, `dev/` or `.github/`; any other path is rejected. Unknown fields are rejected. The check compares the file with the contract byte for byte and fails, naming the sync command, when it is missing or differs. Copy the contract into a repository with:
+
+```bash
+node scripts/codecov-contract.ts sync <repository> [codecov.yml path]
+```
+
+Change thresholds only in `contracts/codecov.yml` here, through a release; a repository that edits its copy fails `validate-repository` until it syncs again, and the `codecov.yml` review path (`contracts/review/coverage.md`) flags edits to one repository's copy. The file is validated against Codecov's public validator (`https://api.codecov.io/validate`) before a contract change.
+
 ### AI attribution gate
 
 An opt-in pre-review that keeps AI attribution out of the repository's history. On every run it reads the pull request's commit list and flags `Co-Authored-By` trailers naming an AI tool (a shared word list, from Claude and Copilot to DeepSeek and Qwen; adding a tool is one edit in `src/ai-attribution.ts`), plus `Generated with`, `Assisted-By` and robot-emoji lines anywhere in a commit message. When at least one commit offends, it files one `CHANGES_REQUESTED` review that lists each offending commit with its attribution lines and quotes the repository's policy file verbatim. It never approves; a false positive costs a human dismissal, a missed trailer costs a policy violation in history.
@@ -393,6 +412,7 @@ See [migration](docs/migration.md) and [GitHub App identity](docs/github-app.md)
 | `contracts/review/tests.md` | `**/tests/**`, `**/tests.rs` |
 | `contracts/review/cargo.md` | `**/Cargo.toml` |
 | `contracts/review/workflows.md` | `.github/workflows/**` |
+| `contracts/review/coverage.md` | `codecov.yml` |
 
 CodeRabbit reads them at review time from this repository's default branch through the organization-level code-guideline setting (`aster-automation:contracts/review/<file>`, one entry per file with the `applyTo` above). These entries extend CodeRabbit's default guideline patterns, so each repository's own `AGENTS.md` still applies and holds its repository-specific rules. Don't add a central `coderabbit` repository: repositories that use it stop reading their own guideline files.
 
