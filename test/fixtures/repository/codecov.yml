@@ -3,8 +3,9 @@
 # This file is the organization's Codecov contract; every repository that
 # reports to Codecov carries it as `codecov.yml` unchanged
 # (`validate-repository` with `codecovContract` fails on any difference).
-# Change thresholds here, never in one repository; Codecov reads the file
-# from the default branch only.
+# Change thresholds here, never in one repository. Codecov reads the YAML on
+# the branch being tested, so a pull request's copy is its own gate; the
+# contract check holds that copy to this file.
 
 codecov:
   # Report statuses only once CI has finished (the platform default).

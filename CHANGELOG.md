@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Shared Codecov configuration contract (`codecovContract`), [`contracts/codecov.yml`](contracts/codecov.yml) (#57): `validate-repository` requires a reporting repository's `codecov.yml` to equal the contract byte for byte, declaring the `codecov/patch` gate's thresholds in-repo instead of leaving them in Codecov's defaults. It sets `coverage.status.patch.default.target: auto` and `coverage.status.project.default.target: auto`, `codecov.require_ci_to_pass: true`, `rust` and `frontend` flags with `carryforward: true`, and an `ignore` list for generated code and fixtures. `scripts/codecov-contract.ts sync <repository>` copies the contract in; the shared review guideline `contracts/review/coverage.md` is keyed on `codecov.yml`.
+- Shared Codecov configuration contract (`codecovContract`), [`contracts/codecov.yml`](contracts/codecov.yml) (#57): `validate-repository` requires a reporting repository's `codecov.yml` to equal the contract byte for byte, declaring the `codecov/patch` gate's thresholds in-repo instead of leaving them in Codecov's defaults. It sets `coverage.status.patch.default.target: auto` and `coverage.status.project.default.target: auto`, `codecov.require_ci_to_pass: true`, `rust` and `frontend` flags with `carryforward: true`, and an `ignore` list for generated code and fixtures. The configured path must be one Codecov reads a repository YAML from (root, `dev/` or `.github/`, named `codecov.yml` or `.codecov.yml`). `scripts/codecov-contract.ts sync <repository>` copies the contract in; the shared review guideline `contracts/review/coverage.md` is keyed on `codecov.yml`.
 
 ## [0.1.13] - 2026-12-26
 

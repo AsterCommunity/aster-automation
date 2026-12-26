@@ -6,7 +6,9 @@
  * The canonical file lives in `contracts/codecov.yml`. Validation is
  * read-only and compares the repository's `codecov.yml` with the contract
  * byte for byte; `scripts/codecov-contract.ts sync` copies the contract in.
- * Codecov reads the file from the default branch only.
+ * Codecov reads the YAML from the branch being tested, and only from the
+ * repository root, `dev/` or `.github/`; the path option is restricted to
+ * those locations.
  */
 
 import { readFile, writeFile } from "node:fs/promises";
@@ -17,6 +19,19 @@ export const CODECOV_CONTRACT_RULE_URL = "https://github.com/AsterCommunity/aste
 
 /** Repository-relative path of the repository's Codecov configuration. */
 export const CODECOV_CONTRACT_PATH = "codecov.yml";
+
+/**
+ * The paths Codecov reads a repository YAML from: the repository root, `dev/`
+ * or `.github/`, named `codecov.yml` or `.codecov.yml`.
+ */
+export const CODECOV_CONTRACT_PATHS = [
+  "codecov.yml",
+  ".codecov.yml",
+  "dev/codecov.yml",
+  "dev/.codecov.yml",
+  ".github/codecov.yml",
+  ".github/.codecov.yml",
+] as const;
 
 /**
  * Reads the contract shipped with this revision of the action.

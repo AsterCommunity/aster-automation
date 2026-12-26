@@ -15,6 +15,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 
 import { CLOCK_READING_RULES } from "./clock-readings.ts";
+import { CODECOV_CONTRACT_PATHS } from "./codecov-contract.ts";
 import type { ClockReadingRule } from "./clock-readings.ts";
 import { arrayOf, field, isUnknownArray, optionalField } from "./decode.ts";
 import type { Decoder } from "./decode.ts";
@@ -190,7 +191,15 @@ function codecovContract(value: unknown, path: string) {
   // A misspelt key would silently check the default codecov.yml instead.
   const unknown = Object.keys(value).filter((key) => key !== "path");
   if (unknown.length > 0) throw new Error(`${path} has unknown fields: ${unknown.join(", ")}`);
-  optionalField(value, "path", `${path}.path`, requireRelativePath);
+  optionalField(value, "path", `${path}.path`, (file: unknown, filePath: string): string => {
+    const relativePath = requireRelativePath(file, filePath);
+    // Codecov reads a repository YAML only from these locations; a file
+    // elsewhere passes validation while the gate reads the default.
+    if (!(CODECOV_CONTRACT_PATHS as readonly string[]).includes(relativePath)) {
+      throw new Error(`${filePath} must be one of ${CODECOV_CONTRACT_PATHS.join(", ")} where Codecov reads a repository YAML`);
+    }
+    return relativePath;
+  });
   return value;
 }
 

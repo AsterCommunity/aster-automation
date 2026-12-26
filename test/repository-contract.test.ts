@@ -178,8 +178,8 @@ test("repository contract runs the opt-in codecov contract check", async () => {
     });
     // A configured path is read instead of the root codecov.yml.
     await assert.rejects(
-      validateRepositoryContract({ workspace, config: { ...minimal, codecovContract: { path: "config/codecov.yml" } } }),
-      /^Error: codecov contract: config\/codecov\.yml does not exist$/,
+      validateRepositoryContract({ workspace, config: { ...minimal, codecovContract: { path: ".github/codecov.yml" } } }),
+      /^Error: codecov contract: \.github\/codecov\.yml does not exist$/,
     );
   } finally {
     await rm(workspace, { recursive: true, force: true });

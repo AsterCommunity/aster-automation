@@ -275,7 +275,7 @@ Enable the check in `validate-repository`:
 
 ### codecov contract
 
-[`contracts/codecov.yml`](contracts/codecov.yml) is the organization's Codecov configuration, carried by every repository that reports coverage as its root `codecov.yml` unchanged. A merge-blocking `codecov/patch` gate whose thresholds live only in Codecov's defaults is unauditable; the shared file states them in the repository: `coverage.status.patch.default.target: auto` and `coverage.status.project.default.target: auto` (the patch must not fall below the project's existing coverage), `codecov.require_ci_to_pass: true`, the `rust` and `frontend` flags with `carryforward: true` (a flag a path-filtered workflow does not upload keeps its previous coverage instead of dropping out), and an `ignore` list for generated code and fixtures (`**/*.generated.ts`, `**/generated/**`, `**/fixtures/**`). Codecov reads the file from the default branch only.
+[`contracts/codecov.yml`](contracts/codecov.yml) is the organization's Codecov configuration, carried by every repository that reports coverage as its root `codecov.yml` unchanged. A merge-blocking `codecov/patch` gate whose thresholds live only in Codecov's defaults is unauditable; the shared file states them in the repository: `coverage.status.patch.default.target: auto` and `coverage.status.project.default.target: auto` (the patch must not fall below the project's existing coverage), `codecov.require_ci_to_pass: true`, the `rust` and `frontend` flags with `carryforward: true` (a flag a path-filtered workflow does not upload keeps its previous coverage instead of dropping out), and an `ignore` list for generated code and fixtures (`**/*.generated.ts`, `**/generated/**`, `**/fixtures/**`). Codecov reads the YAML from the branch being tested, so a pull request's own copy is its gate; the contract check holds that copy to the shared file.
 
 Enable the check in `validate-repository`:
 
@@ -283,7 +283,7 @@ Enable the check in `validate-repository`:
 "codecovContract": {}
 ```
 
-`path` (default `codecov.yml`) names another file; unknown fields are rejected. The check compares the file with the contract byte for byte and fails, naming the sync command, when it is missing or differs. Copy the contract into a repository with:
+`path` (default `codecov.yml`) names the file within the locations Codecov reads a repository YAML from: `codecov.yml` or `.codecov.yml` in the repository root, `dev/` or `.github/`; any other path is rejected. Unknown fields are rejected. The check compares the file with the contract byte for byte and fails, naming the sync command, when it is missing or differs. Copy the contract into a repository with:
 
 ```bash
 node scripts/codecov-contract.ts sync <repository> [codecov.yml path]
