@@ -278,6 +278,51 @@ export function requiredEntries(contract: ClippyContract, gates: readonly Clippy
   });
 }
 
+/** Root crate names every Rust crate can refer to without a Cargo.lock package. */
+const ALWAYS_PRESENT_ROOTS = new Set(["std", "core", "alloc"]);
+
+/** A Cargo package name in the form a Rust path spells it: `sea-orm` → `sea_orm`. */
+function pathCrateName(packageName: string): string {
+  return packageName.replaceAll("-", "_");
+}
+
+/** The crate a disallowed path starts in; the first `::` segment, `-` normalised. */
+export function rootCrate(path: string): string {
+  return pathCrateName(path.split("::")[0] ?? "");
+}
+
+/** Entries a repository can resolve, and those whose root crate it cannot. */
+export interface ResolvedEntries {
+  /** The entries whose root crate is in Cargo.lock or always present. */
+  entries: ClippyContractEntry[];
+  /** The entries whose root crate is neither; Clippy would warn about the path. */
+  dropped: ClippyContractEntry[];
+}
+
+/**
+ * Splits `entries` into the ones the target can resolve and the ones it
+ * cannot. A path whose root crate is `std`, `core` or `alloc`, or a package
+ * of `packages` (the target's Cargo.lock, compared after `-` → `_`), is kept.
+ * Clippy warns about every disallowed path whose crate is loaded in the
+ * dependency graph but cannot be named from a linted crate, so an entry
+ * whose root crate the lock does not hold is omitted instead.
+ *
+ * @param entries - Entries required by their gate crates.
+ * @param packages - The packages of the target's Cargo.lock, from
+ *   {@link readLockfile}; empty without a Cargo.lock.
+ */
+export function resolveEntries(
+  entries: readonly ClippyContractEntry[],
+  packages: ReadonlyMap<string, readonly LockedPackage[]>,
+): ResolvedEntries {
+  const present = new Set<string>(ALWAYS_PRESENT_ROOTS);
+  for (const packageName of packages.keys()) present.add(pathCrateName(packageName));
+  return {
+    entries: entries.filter((entry) => present.has(rootCrate(entry.path))),
+    dropped: entries.filter((entry) => !present.has(rootCrate(entry.path))),
+  };
+}
+
 /**
  * Describes the gates for messages: `aster_forge_db 0.1.0-alpha.6`,
  * `aster_forge_db workspace member` or `no aster_forge_db in Cargo.lock`,
@@ -445,6 +490,8 @@ export interface ClippyPlan {
   /** How Cargo.lock locks each gate crate of the contract. */
   gates: ClippyGate[];
   entries: ClippyContractEntry[];
+  /** Entries dropped because their root crate is not in Cargo.lock. */
+  dropped: ClippyContractEntry[];
   /** Number of required entries. */
   required: number;
   path: string;
@@ -464,13 +511,15 @@ export interface ClippyPlan {
 export async function planClippyContract({ workspace, path = "clippy.toml", contract }: ClippyPlanOptions): Promise<ClippyPlan> {
   contract ??= await loadClippyContract();
   const lock = await readOptional(join(workspace, "Cargo.lock"));
-  const gates = contractGates(contract, lock === undefined ? new Map() : readLockfile(lock));
-  const entries = requiredEntries(contract, gates);
+  const packages = lock === undefined ? new Map() : readLockfile(lock);
+  const gates = contractGates(contract, packages);
+  const { entries, dropped } = resolveEntries(requiredEntries(contract, gates), packages);
   const current = await readOptional(join(workspace, path));
   const content = renderClippyContent(current, entries);
   return {
     gates,
     entries,
+    dropped,
     required: entries.length,
     path,
     current,

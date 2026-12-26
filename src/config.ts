@@ -176,6 +176,15 @@ function clippyContract(value: unknown, path: string) {
   return value;
 }
 
+function cargoDenyBans(value: unknown, path: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
+  // A misspelt key would silently check the default deny.toml instead.
+  const unknown = Object.keys(value).filter((key) => key !== "path");
+  if (unknown.length > 0) throw new Error(`${path} has unknown fields: ${unknown.join(", ")}`);
+  optionalField(value, "path", `${path}.path`, requireRelativePath);
+  return value;
+}
+
 function messageClassificationGuard(value: unknown, path: string) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
   field(value, "paths", `${path}.paths`, arrayOf(requireRelativePath));
@@ -342,6 +351,7 @@ export function validateConfig(config: unknown) {
   const workflowNames = config.workflows.map((item) => item.name);
   if (new Set(workflowNames).size !== workflowNames.length) throw new Error("workflow names must be unique");
   optionalField(config, "clippyContract", "clippyContract", clippyContract);
+  optionalField(config, "cargoDenyBans", "cargoDenyBans", cargoDenyBans);
   optionalField(config, "messageClassificationGuard", "messageClassificationGuard", messageClassificationGuard);
   optionalField(config, "clockReadingGuard", "clockReadingGuard", clockReadingGuard);
   optionalField(config, "testOnlyFeatureGuard", "testOnlyFeatureGuard", testOnlyFeatureGuard);
@@ -374,6 +384,9 @@ export function validateConfig(config: unknown) {
  * - `dashboard`: milestone dashboard issue marker, title and milestones.
  * - `clippyContract` (optional): repository-relative path of the clippy.toml
  *   that must carry the managed block.
+ * - `cargoDenyBans` (optional): repository-relative path of the deny.toml
+ *   (default `deny.toml`) whose `[bans]` table must carry the bundled
+ *   cargo-deny bans contract.
  * - `messageClassificationGuard` (optional): repository-relative globs of the
  *   Rust files `validate-repository` checks for error classification by
  *   message text.

@@ -71,6 +71,14 @@ function pullBody(plan: ClippyPlan): string {
     "Disallowed entry points:",
     "",
     ...(plan.entries.length > 0 ? plan.entries.map((entry) => `- \`${entry.path}\` — ${entry.reason}`) : ["- none for this version"]),
+    ...(plan.dropped.length > 0
+      ? [
+        "",
+        "Omitted because their root crate is not in this repository's `Cargo.lock`:",
+        "",
+        ...plan.dropped.map((entry) => `- \`${entry.path}\` — ${entry.reason}`),
+      ]
+      : []),
     "",
     "If `cargo clippy` fails on this pull request, move the reported calls to the named AsterForge primitive, or keep a raw call with `#[expect(clippy::disallowed_methods, reason = \"...\")]`. Fixes can be pushed to this branch; later contract updates are added as new commits and never reset it while the pull request is open.",
     "",

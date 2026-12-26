@@ -15,6 +15,7 @@ import {
   planClippyContract,
   readLockfile,
   requiredEntries,
+  rootCrate,
   validateClippyContract,
   validateClippyContractFile,
 } from "../src/clippy-contract.ts";
@@ -93,7 +94,8 @@ const mixed = validateClippyContract({
 });
 
 function mixedLock(packages: Record<string, string>): string {
-  return Object.entries(packages).map(([name, version]) => `[[package]]\nname = "${name}"\nversion = "${version}"${version === "local" ? "" : `\nsource = "registry+https://github.com/rust-lang/crates.io-index"`}\n`)
+  const base = { "sea-orm": "9.9.9", "sea-orm-migration": "9.9.9" };
+  return Object.entries({ ...base, ...packages }).map(([name, version]) => `[[package]]\nname = "${name}"\nversion = "${version}"${version === "local" ? "" : `\nsource = "registry+https://github.com/rust-lang/crates.io-index"`}\n`)
     .join("\n").replaceAll('version = "local"', 'version = "0.1.0-alpha.1"');
 }
 
@@ -150,7 +152,7 @@ test("validation and sync report every gate crate", async () => {
 test("the crate's own workspace requires every entry regardless of its lagging locked version", async () => {
   const root = await mkdtemp(join(tmpdir(), "aster-automation-clippy-"));
   try {
-    await writeFile(join(root, "Cargo.lock"), "[[package]]\nname = \"aster_forge_db\"\nversion = \"0.1.0-alpha.1\"\ndependencies = [\n \"sea-orm\",\n]\n");
+    await writeFile(join(root, "Cargo.lock"), "[[package]]\nname = \"aster_forge_db\"\nversion = \"0.1.0-alpha.1\"\ndependencies = [\n \"sea-orm\",\n]\n\n[[package]]\nname = \"sea-orm\"\nversion = \"9.9.9\"\n");
     await assert.rejects(validateClippyContractFile({ workspace: root, contract }), /aster_forge_db workspace member, 2 required entries/);
     const content = await sync(root);
     assert.match(content, /sea_orm::DbErr::sql_err/);
@@ -167,6 +169,80 @@ test("a repository on a release without replacements needs no clippy.toml", asyn
   });
   await withWorkspace({}, async (root) => {
     assert.deepEqual((await validateClippyContractFile({ workspace: root, contract })).gates, [{ crate: "aster_forge_db", version: null }]);
+  });
+});
+
+test("entries whose root crate is not in Cargo.lock are omitted and reported (AsterCommunity/aster-automation#50)", async () => {
+  const clocked = validateClippyContract({
+    version: 1,
+    crate: "aster_forge_db",
+    entries: [
+      { path: "chrono::Utc::now", reason: "use Clock", since: "0.1.0-beta.1", crate: "aster_forge_utils" },
+      { path: "chrono::Local::now", reason: "use Clock", since: "0.1.0-beta.1", crate: "aster_forge_utils" },
+      { path: "std::time::SystemTime::now", reason: "use Clock", since: "0.1.0-beta.1", crate: "aster_forge_utils" },
+    ],
+  });
+  const lockWithoutChrono = "[[package]]\nname = \"aster_forge_utils\"\nversion = \"0.1.0-beta.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+  const lockWithChrono = `${lockWithoutChrono}\n[[package]]\nname = "chrono"\nversion = "0.4.46"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
+  await withWorkspace({}, async (root) => {
+    await writeFile(join(root, "Cargo.lock"), lockWithoutChrono);
+    const withoutChrono = await planClippyContract({ workspace: root, contract: clocked });
+    assert.deepEqual(withoutChrono.entries.map((entry) => entry.path), ["std::time::SystemTime::now"]);
+    assert.deepEqual(withoutChrono.dropped.map((entry) => entry.path), ["chrono::Utc::now", "chrono::Local::now"]);
+    assert.equal(withoutChrono.required, 1);
+    await writeFile(join(root, "clippy.toml"), defined(withoutChrono.content));
+    assert.deepEqual(await validateClippyContractFile({ workspace: root, contract: clocked }), {
+      outcome: "validated_clippy_contract",
+      gates: [{ crate: "aster_forge_db", version: null }, { crate: "aster_forge_utils", version: "0.1.0-beta.1" }],
+      required: 1,
+    });
+    await writeFile(join(root, "Cargo.lock"), lockWithChrono);
+    const withChrono = await planClippyContract({ workspace: root, contract: clocked });
+    assert.deepEqual(withChrono.entries.map((entry) => entry.path), ["chrono::Utc::now", "chrono::Local::now", "std::time::SystemTime::now"]);
+    assert.deepEqual(withChrono.dropped, []);
+    // The added entries make the block out of sync: the repository must sync again.
+    await assert.rejects(validateClippyContractFile({ workspace: root, contract: clocked }), /out of sync \(.*3 required entries\)/);
+  });
+});
+
+test("root crate names are compared after hyphen-to-underscore normalisation", async () => {
+  const hyphenated = validateClippyContract({
+    version: 1,
+    crate: "aster_forge_db",
+    entries: [
+      { path: "sea_orm::EntityTrait::delete_many", reason: "use KeyOrdered", since: "0.1.0-beta.1" },
+      { path: "sea_orm::sea_query::Query::update", reason: "use KeyOrdered", since: "0.1.0-beta.1" },
+    ],
+  });
+  assert.equal(rootCrate("sea_orm::sea_query::Query::update"), "sea_orm");
+  assert.equal(rootCrate("std::time::SystemTime::now"), "std");
+  await withWorkspace({ lockVersions: ["0.1.0-beta.1"] }, async (root) => {
+    assert.deepEqual((await planClippyContract({ workspace: root, contract: hyphenated })).entries.map((entry) => entry.path), [
+      "sea_orm::EntityTrait::delete_many",
+      "sea_orm::sea_query::Query::update",
+    ]);
+  });
+  await withWorkspace({ lockVersions: ["0.1.0-beta.1"] }, async (root) => {
+    // The helper's lock package is `sea-orm`; without it the entries are dropped.
+    await writeFile(join(root, "Cargo.lock"), "[[package]]\nname = \"aster_forge_db\"\nversion = \"0.1.0-beta.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n");
+    const plan = await planClippyContract({ workspace: root, contract: hyphenated });
+    assert.deepEqual(plan.entries, []);
+    assert.deepEqual(plan.dropped.map((entry) => entry.path), ["sea_orm::EntityTrait::delete_many", "sea_orm::sea_query::Query::update"]);
+  });
+  // Always-present roots need no Cargo.lock package.
+  const stdOnly = validateClippyContract({
+    version: 1,
+    crate: "aster_forge_db",
+    entries: [
+      { path: "std::time::SystemTime::now", reason: "use Clock", since: "0.1.0-beta.1" },
+      { path: "core::cell::Cell::get", reason: "always kept", since: "0.1.0-beta.1" },
+      { path: "alloc::vec::Vec::new", reason: "always kept", since: "0.1.0-beta.1" },
+    ],
+  });
+  await withWorkspace({ lockVersions: ["0.1.0-beta.1"] }, async (root) => {
+    const plan = await planClippyContract({ workspace: root, contract: stdOnly });
+    assert.equal(plan.entries.length, 3);
+    assert.deepEqual(plan.dropped, []);
   });
 });
 
@@ -388,6 +464,26 @@ test("the shipped contract is valid and sorted by introduction", async () => {
   assert.ok(dbOnly("0.1.0-alpha.7").includes("sea_orm::TransactionTrait::begin"));
   assert.ok(dbOnly("0.1.0-beta.1").includes("sea_orm::ConnectionTrait::execute_unprepared"));
   assert.ok(dbOnly("local").includes("sea_orm::ConnectionTrait::execute_unprepared"));
+  // Bulk writes go through KeyOrdered, which the aster_forge_db beta.1 release ships (AsterForge #543):
+  // a product on alpha.6 keeps its block; one that locks beta.1 gets all six entries.
+  const bulkWrites = [
+    "sea_orm::EntityTrait::delete_many",
+    "sea_orm::EntityTrait::update_many",
+    "sea_orm::Delete::many",
+    "sea_orm::Update::many",
+    "sea_orm::sea_query::Query::delete",
+    "sea_orm::sea_query::Query::update",
+  ];
+  const bulk = shipped.entries.filter((entry) => bulkWrites.includes(entry.path));
+  assert.deepEqual(bulk.map((entry) => entry.path), bulkWrites);
+  for (const entry of bulk) {
+    assert.equal(entry.crate, "aster_forge_db");
+    assert.equal(entry.since, "0.1.0-beta.1");
+    assert.match(entry.reason, /^use aster_forge_db::lock::KeyOrdered: .*AsterCommunity\/AsterForge#543\)$/);
+  }
+  assert.ok(bulkWrites.every((path) => !dbOnly("0.1.0-alpha.6").includes(path)));
+  assert.ok(bulkWrites.every((path) => dbOnly("0.1.0-beta.1").includes(path)));
+  assert.ok(bulkWrites.every((path) => dbOnly("local").includes(path)));
   assert.throws(() => validateClippyContract({ ...shipped, entries: [...shipped.entries, item(shipped.entries, 0)] }), /twice/);
   assert.throws(() => validateClippyContract({ ...shipped, entries: [{ path: "begin", reason: "x", since: "0.1.0" }] }), /not a Rust path/);
 });

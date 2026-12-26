@@ -108,10 +108,47 @@ test("repository contract enforces the opt-in clippy contract", async () => {
     files: ["src/live.rs"],
   });
   try {
-    writeFileSync(join(workspace, "Cargo.lock"), "version = 4\n\n[[package]]\nname = \"aster_forge_db\"\nversion = \"99.0.0\"\n");
+    writeFileSync(join(workspace, "Cargo.lock"), "version = 4\n\n[[package]]\nname = \"aster_forge_db\"\nversion = \"99.0.0\"\n\n[[package]]\nname = \"sea-orm\"\nversion = \"9.9.9\"\n\n[[package]]\nname = \"sea-orm-migration\"\nversion = \"9.9.9\"\n");
     const enforced = { ...minimal, clippyContract: { path: "clippy.toml" } };
     await assert.rejects(validateRepositoryContract({ workspace, config: enforced }), /clippy\.toml managed disallowed-methods block is out of sync/);
     assert.equal((await validateRepositoryContract({ workspace, config: minimal })).clippyContract, null);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("repository contract runs the opt-in cargo-deny bans check", async () => {
+  const { workspace, config: minimal } = await contractWorkspace({
+    rules: [{ label: "Live", paths: ["src/**"] }],
+    workflows: [{ name: "W", paths: ["src/live.rs"] }],
+    files: ["src/live.rs"],
+  });
+  try {
+    writeFileSync(join(workspace, "deny.toml"), "[bans]\nmultiple-versions = \"warn\"\n");
+    assert.equal((await validateRepositoryContract({ workspace, config: minimal })).cargoDenyBans, null);
+    await assert.rejects(
+      validateRepositoryContract({ workspace, config: { ...minimal, cargoDenyBans: {} } }),
+      /deny\.toml is below the AsterCommunity cargo-deny bans contract .*\ndeny\.toml \[bans\] does not deny dotenvy; add:\n\[\[bans\.deny\]\]\nname = "dotenvy"\nwrappers = \["sea-orm-cli", "sea-orm-migration", "sqlx-macros-core", "sqlx-mysql", "sqlx-postgres"\]/,
+    );
+    writeFileSync(join(workspace, "deny.toml"), [
+      "[bans]",
+      "multiple-versions = \"warn\"",
+      "",
+      "[[bans.deny]]",
+      "name = \"dotenvy\"",
+      "wrappers = [\"sea-orm-cli\", \"sea-orm-migration\", \"sqlx-macros-core\", \"sqlx-mysql\", \"sqlx-postgres\"]",
+      "",
+    ].join("\n"));
+    assert.deepEqual((await validateRepositoryContract({ workspace, config: { ...minimal, cargoDenyBans: {} } })).cargoDenyBans, {
+      outcome: "validated_cargo_deny_bans",
+      path: "deny.toml",
+      checked: 1,
+    });
+    // A configured path is read instead of the root deny.toml.
+    await assert.rejects(
+      validateRepositoryContract({ workspace, config: { ...minimal, cargoDenyBans: { path: "config/deny.toml" } } }),
+      /^Error: cargo-deny bans: config\/deny\.toml does not exist$/,
+    );
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
@@ -281,9 +318,11 @@ test("the committed fixture repository satisfies the contract", async () => {
         { crate: "aster_forge_tasks", features: ["test-support"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_runtime", features: ["test-support"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_audit", features: ["test-support"], reason: "not in Cargo.lock" },
+        { crate: "tokio", features: ["test-util"], reason: "not in Cargo.lock" },
       ],
     });
-    assert.deepEqual(result.workspaceLintFloor, { outcome: "validated_workspace_lints", manifestPath: "Cargo.toml", checked: 12 });
+    assert.deepEqual(result.workspaceLintFloor, { outcome: "validated_workspace_lints", manifestPath: "Cargo.toml", checked: 18 });
+    assert.deepEqual(result.cargoDenyBans, { outcome: "validated_cargo_deny_bans", path: "deny.toml", checked: 1 });
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

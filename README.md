@@ -62,11 +62,12 @@ Supported modes:
 - `validate-repository` — additionally rejects path patterns in `labels.rules` and `workflows` that match no tracked file, so renamed or deleted directories cannot silently disable labels and CI triggers
 - `validate-repository` — additionally requires every `workflows` rule to describe exactly when its workflow runs for a pull request; see [Workflow rules](#workflow-rules)
 
-- `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the versions of its gate crates in `Cargo.lock`; run `node scripts/clippy-contract.ts sync <repository>` from the pinned revision to update it
+- `validate-repository` with `clippyContract` — additionally requires the managed block in the repository's `clippy.toml` to match [`contracts/clippy-disallowed-methods.json`](contracts/clippy-disallowed-methods.json) for the versions of its gate crates in `Cargo.lock`. An entry whose root crate is not a package in `Cargo.lock` (`std`, `core` and `alloc` are always present; `sea-orm` matches the path root `sea_orm`) is omitted, because Clippy would warn about a path it cannot resolve in a crate without that dependency; the sync pull request lists the omitted entries. The comparison uses package names: a package whose `[lib] name` differs from its package name is not detected. Run `node scripts/clippy-contract.ts sync <repository>` from the pinned revision to update it
 - `validate-repository` with `messageClassificationGuard` — additionally rejects Rust code that classifies errors by their message text; see [Message classification guard](#message-classification-guard)
 - `validate-repository` with `clockReadingGuard` — additionally, once `Cargo.lock` locks `aster_forge_db` `0.1.0-beta.1` or later, rejects clock readings taken outside the lock they date; see [Clock reading guard](#clock-reading-guard)
 - `validate-repository` with `testOnlyFeatureGuard` — additionally rejects test-only crate features in a shipping build; see [Test-only feature guard](#test-only-feature-guard)
 - `validate-repository` with `workspaceLintFloor` — additionally requires the root `Cargo.toml` to set every lint of [`contracts/workspace-lints.json`](contracts/workspace-lints.json) at its floor level or stricter; see [Workspace lint floor](#workspace-lint-floor)
+- `validate-repository` with `cargoDenyBans` — additionally requires the repository's `deny.toml` `[bans]` table to carry every crate of [`contracts/cargo-deny-bans.json`](contracts/cargo-deny-bans.json) with its allowed wrappers; see [cargo-deny bans](#cargo-deny-bans)
 - `validate-repository` with `aiAttribution` — additionally requires the configured policy file to be a tracked file; see [AI attribution gate](#ai-attribution-gate)
 - `validate-repository` with `contributorNotice` — additionally requires the configured notice file to be a tracked file; see [Contributor notice](#contributor-notice)
 
@@ -185,10 +186,11 @@ Some crates have features that exist only for tests and turn on code in whatever
 { "crate": "aster_forge_config", "features": ["test-support"], "since": "0.1.0-beta.1" },
 { "crate": "aster_forge_tasks", "features": ["test-support"], "since": "0.1.0-beta.1" },
 { "crate": "aster_forge_runtime", "features": ["test-support"], "since": "0.1.0-beta.1" },
-{ "crate": "aster_forge_audit", "features": ["test-support"], "since": "0.1.0-beta.1" }
+{ "crate": "aster_forge_audit", "features": ["test-support"], "since": "0.1.0-beta.1" },
+{ "crate": "tokio", "features": ["test-util"], "since": "0.2.0" }
 ```
 
-`aster_forge_db_migration/test-support` adds `testing`, the panicking schema and identifier assertions domain crates run in their tests; `database-container-tests` (in `aster_forge_db_migration` and each domain crate) enables the PostgreSQL and MySQL tests (RFC 0001, RFC 0002). `aster_forge_logging/test-support` adds `test_support::CapturedLogs`, the scoped log capture tests assert on (AsterCommunity/AsterForge#295). `aster_forge_auth/login-backoff-redis-tests` and `aster_forge_middleware/shared-rate-limit-redis-tests` turn on the cache's Redis backend for the Redis container tests of the shared login backoff (AsterCommunity/AsterForge#126) and the deployment-wide rate limits (AsterCommunity/AsterForge#190). `aster_forge_mail/test-support` adds the outbox reads `MailOutboxStore::find` and `find_latest` and the test sender's `SmtpFailure::refused`, and `aster_forge_config/test-support` adds `SystemConfigStore::delete_any`, which deletes system rows too, and `aster_forge_tasks/test-support` adds `ScheduledTaskDbStore::find`, a scheduled task's state, and `aster_forge_runtime/test-support` adds `RuntimeLeaseDbStore::find`, a lease row as stored (AsterCommunity/AsterForge#377), and `aster_forge_audit/test-support` adds the retention cleanup `AuditLogRetention` and the writer's fault control `AuditWriter::faults()` (AsterCommunity/AsterForge#913); all five also enable `aster_forge_db/test-support`.
+`aster_forge_db_migration/test-support` adds `testing`, the panicking schema and identifier assertions domain crates run in their tests; `database-container-tests` (in `aster_forge_db_migration` and each domain crate) enables the PostgreSQL and MySQL tests (RFC 0001, RFC 0002). `aster_forge_logging/test-support` adds `test_support::CapturedLogs`, the scoped log capture tests assert on (AsterCommunity/AsterForge#295). `aster_forge_auth/login-backoff-redis-tests` and `aster_forge_middleware/shared-rate-limit-redis-tests` turn on the cache's Redis backend for the Redis container tests of the shared login backoff (AsterCommunity/AsterForge#126) and the deployment-wide rate limits (AsterCommunity/AsterForge#190). `aster_forge_mail/test-support` adds the outbox reads `MailOutboxStore::find` and `find_latest` and the test sender's `SmtpFailure::refused`, and `aster_forge_config/test-support` adds `SystemConfigStore::delete_any`, which deletes system rows too, and `aster_forge_tasks/test-support` adds `ScheduledTaskDbStore::find`, a scheduled task's state, and `aster_forge_runtime/test-support` adds `RuntimeLeaseDbStore::find`, a lease row as stored (AsterCommunity/AsterForge#377), and `aster_forge_audit/test-support` adds the retention cleanup `AuditLogRetention` and the writer's fault control `AuditWriter::faults()` (AsterCommunity/AsterForge#913); all five also enable `aster_forge_db/test-support`. `tokio`'s `test-util` feature exposes `tokio::time::pause`/`advance` and `#[tokio::test(start_paused = true)]` for deterministic timing tests; it is a third-party crate, and the first release that has it is `0.2.0`. Products enable it in `[dev-dependencies]` only, so resolver 2 keeps it out of shipping builds.
 
 Enable the guard in `validate-repository`:
 
@@ -228,7 +230,9 @@ Each repository writes its own `[workspace.lints]` in the root `Cargo.toml`, and
   "allow_attributes": "deny", "allow_attributes_without_reason": "deny",
   "cast_possible_truncation": "deny", "cast_sign_loss": "deny",
   "undocumented_unsafe_blocks": "deny", "multiple_unsafe_ops_per_block": "deny",
-  "arithmetic_side_effects": "deny", "indexing_slicing": "deny", "string_slice": "deny"
+  "arithmetic_side_effects": "deny", "indexing_slicing": "deny", "string_slice": "deny",
+  "let_underscore_must_use": "deny", "let_underscore_future": "deny", "unused_result_ok": "deny",
+  "significant_drop_in_scrutinee": "deny", "dbg_macro": "deny", "wildcard_enum_match_arm": "deny"
 }
 ```
 
@@ -246,9 +250,27 @@ Cargo.toml [workspace.lints] is below the AsterCommunity lint floor (...); a rep
 [workspace.lints.clippy] cast_sign_loss is missing; add cast_sign_loss = "deny" or stricter
 ```
 
-Test code meets the floor too, since Cargo applies `[workspace.lints]` to every target. `allow-indexing-slicing-in-tests = true` in `clippy.toml` exempts `#[test]` functions and `#[cfg(test)]` modules from `indexing_slicing`; `arithmetic_side_effects` and `string_slice` have no such option, and helpers in an integration test (`tests/*.rs`, `tests/common/`) are not exempt either. Where test code needs them, put `#![expect(clippy::arithmetic_side_effects, reason = "...")]` (and the others) on that test module or integration test crate: an overflow or a bad index there panics, which fails the test, the outcome a test wants. Production code takes `checked_`, `saturating_` or `wrapping_` arithmetic chosen for each site, `get`, iterators or pattern matching for indexing, and `char_indices`, `split_at_checked` or `get` for string slices.
+Test code meets the floor too, since Cargo applies `[workspace.lints]` to every target. `allow-indexing-slicing-in-tests = true` in `clippy.toml` exempts `#[test]` functions and `#[cfg(test)]` modules from `indexing_slicing`; `arithmetic_side_effects` and `string_slice` have no such option, and helpers in an integration test (`tests/*.rs`, `tests/common/`) are not exempt either. Where test code needs them, put `#![expect(clippy::arithmetic_side_effects, reason = "...")]` (and the others) on that test module or integration test crate: an overflow or a bad index there panics, which fails the test, the outcome a test wants. Production code takes `checked_`, `saturating_` or `wrapping_` arithmetic chosen for each site, `get`, iterators or pattern matching for indexing, and `char_indices`, `split_at_checked` or `get` for string slices. The last six lints catch values dropped silently (`let_underscore_must_use`, `let_underscore_future`, `unused_result_ok`), a lock guard held across a `match` or `if let` body (`significant_drop_in_scrutinee`), a leftover `dbg!` (`dbg_macro`) and a wildcard arm that hides a variant added later (`wildcard_enum_match_arm`); test code exempts them the same way, by a file-level `#![expect(clippy::<lint>, reason = "...")]`.
 
 There is no sync step: the lint tables stay hand-written, and only the floor is enforced. The manifest is parsed as TOML (see [Pinned code is executed code](docs/migration.md#pinned-code-is-executed-code)), so any spelling TOML allows is read the same way: `name = "level"` or `name = { level = "level", priority = N }` in the tool's table, `lints.rust.unsafe_code = …` in `[workspace]`, an inline tool table in `[workspace.lints]`, `unsafe_code.level = …` or a `[workspace.lints.rust.unsafe_code]` table. Only the level is read; Cargo validates `priority` and the other keys. A lint without a level, an unknown level and a manifest that is not valid TOML (a table or key defined twice included) fail validation instead of being read as missing. A group set to a lower level at a higher priority than a floor lint it contains (`pedantic = { level = "allow", priority = 1 }`) would still weaken that lint; the check does not resolve group membership, so review such entries.
+
+### cargo-deny bans
+
+[`contracts/cargo-deny-bans.json`](contracts/cargo-deny-bans.json) is the organization dependency-ban contract: crates a repository must refuse at the dependency level in its `deny.toml`, so reintroducing one fails `cargo deny check` instead of being a lint at call sites. Each ban names the crate and its `wrappers`, the crates that pull it in transitively regardless; the ban refuses a direct edge from the repository's own code while allowing that transitive one:
+
+```json
+{ "crate": "dotenvy", "wrappers": ["sea-orm-cli", "sea-orm-migration", "sqlx-macros-core", "sqlx-mysql", "sqlx-postgres"] }
+```
+
+`dotenvy` is banned because `.env` loading is not a supported configuration channel: configuration comes from `config.toml` and `ASTER__*` environment overrides, and a dotenv loader mutates the process environment outside the configuration system.
+
+Enable the check in `validate-repository`:
+
+```json
+"cargoDenyBans": {}
+```
+
+`path` (default `deny.toml`) names another `deny.toml`; unknown fields are rejected. The check reads the `[bans]` table's `deny` list in every form cargo-deny accepts (`[[bans.deny]]` with `name` or `crate`, an inline table, or a bare string) and fails, naming the entry to add, when a contract crate is missing, its entry lacks one of the allowed wrappers, its wrappers include a crate the contract does not allow (an extra wrapper would let the repository's own crate depend on the banned crate directly), or the entry carries a `version` requirement (it would ban only matching versions, not the crate). Each matching entry is checked on its own, because cargo-deny applies every one of them and a bare string next to a complete entry still bans every edge. Extra bans the repository adds are left alone.
 
 ### AI attribution gate
 

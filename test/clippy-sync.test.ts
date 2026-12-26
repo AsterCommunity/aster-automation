@@ -19,7 +19,7 @@ const contract = validateClippyContract({
 const config = { ...fixture, clippyContract: { path: "clippy.toml" } };
 const ref = "refs/heads/master";
 const head = () => "a".repeat(40);
-const lock = (version: string): string => `[[package]]\nname = "aster_forge_db"\nversion = "${version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
+const lock = (version: string): string => `[[package]]\nname = "aster_forge_db"\nversion = "${version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n\n[[package]]\nname = "sea-orm"\nversion = "9.9.9"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
 const synced = defined(renderClippyContent(undefined, contract.entries));
 
 function encoded(content: string, sha = "blob-sha"): ContentFile {
@@ -169,5 +169,39 @@ test("an open pull request that is already current only refreshes its descriptio
     const client = fakeClient({ pulls: [{ number: 9 }], branchFile: encoded(synced) });
     assert.deepEqual(await run(client, workspace), { outcome: "clippy_sync_pull_current", pull: 9 });
     assert.deepEqual(client.calls.map((call) => call[0]), ["updatePull"]);
+  });
+});
+
+test("entries whose root crate is absent are omitted and reported in the pull request body (#50)", async () => {
+  const withClock = validateClippyContract({
+    version: 1,
+    crate: "aster_forge_db",
+    entries: [
+      { path: "chrono::Utc::now", reason: "read time through aster_forge_db::clock::Clock", since: "0.1.0-alpha.6", crate: "aster_forge_utils" },
+      { path: "std::time::SystemTime::now", reason: "read time through aster_forge_db::clock::Clock", since: "0.1.0-alpha.6", crate: "aster_forge_utils" },
+    ],
+  });
+  // The repository locks aster_forge_utils but has no chrono package.
+  const noChrono = "[[package]]\nname = \"aster_forge_utils\"\nversion = \"0.1.0-alpha.6\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+  await withRepo({ clippy: undefined }, async (workspace) => {
+    await writeFile(join(workspace, "Cargo.lock"), noChrono);
+    const client = fakeClient();
+    assert.deepEqual(await run(client, workspace, { contract: withClock }), { outcome: "opened_clippy_sync_pull", pull: 7 });
+    const pull = client.calls.find(([name]) => name === "createPull");
+    const content = putFileBody(client.calls.find(([name]) => name === "putFile")).content;
+    assert.match(content, /std::time::SystemTime::now/);
+    assert.doesNotMatch(content, /chrono::Utc::now/);
+    const body = defined(createPullBody(pull).body);
+    assert.match(body, /Omitted because their root crate is not in this repository's `Cargo\.lock`:\n\n- `chrono::Utc::now` — /);
+    assert.match(body, /- `std::time::SystemTime::now` — /);
+  });
+  await withRepo({ clippy: undefined }, async (workspace) => {
+    await writeFile(join(workspace, "Cargo.lock"), `${noChrono}\n[[package]]\nname = "chrono"\nversion = "0.4.46"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`);
+    const client = fakeClient();
+    await run(client, workspace, { contract: withClock });
+    const pull = client.calls.find(([name]) => name === "createPull");
+    const body = defined(createPullBody(pull).body);
+    assert.match(body, /chrono::Utc::now/);
+    assert.doesNotMatch(body, /Omitted because their root crate/);
   });
 });

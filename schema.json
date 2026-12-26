@@ -83,6 +83,14 @@
         "path": { "$ref": "#/$defs/nonEmptyString" }
       }
     },
+    "cargoDenyBans": {
+      "type": "object",
+      "description": "Opt-in check that deny.toml [bans] carries every crate of contracts/cargo-deny-bans.json with its allowed wrappers. See the README's cargo-deny bans section",
+      "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/nonEmptyString", "description": "Repository-relative deny.toml path; defaults to deny.toml" }
+      }
+    },
     "messageClassificationGuard": {
       "type": "object",
       "description": "Opt-in check that the matching tracked Rust files do not classify errors by their message text; see the README's Message classification guard section",

@@ -1,0 +1,7 @@
+# The organization cargo-deny bans contract (contracts/cargo-deny-bans.json).
+[bans]
+multiple-versions = "warn"
+
+[[bans.deny]]
+name = "dotenvy"
+wrappers = ["sea-orm-cli", "sea-orm-migration", "sqlx-macros-core", "sqlx-mysql", "sqlx-postgres"]

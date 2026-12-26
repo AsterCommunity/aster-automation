@@ -50,6 +50,18 @@ test("workspaceLintFloor takes an optional repository-relative manifest", () => 
   assert.throws(() => validateConfig(withFloor({ manifestPath: "../Cargo.toml" })), /workspaceLintFloor\.manifestPath must be repository-relative/);
 });
 
+test("cargoDenyBans takes an optional repository-relative deny.toml and rejects unknown fields", () => {
+  const withBans = (bans: unknown) => ({ ...config, cargoDenyBans: bans });
+  assert.deepEqual(validateConfig(withBans({})).cargoDenyBans, {});
+  assert.deepEqual(validateConfig(withBans({ path: "config/deny.toml" })).cargoDenyBans, { path: "config/deny.toml" });
+  assert.equal(validateConfig(config).cargoDenyBans, undefined);
+  assert.throws(() => validateConfig(withBans(true)), /cargoDenyBans must be an object/);
+  assert.throws(() => validateConfig(withBans([])), /cargoDenyBans must be an object/);
+  assert.throws(() => validateConfig(withBans({ file: "deny.toml" })), /cargoDenyBans has unknown fields: file/);
+  assert.throws(() => validateConfig(withBans({ path: "/abs/deny.toml" })), /cargoDenyBans\.path must be repository-relative/);
+  assert.throws(() => validateConfig(withBans({ path: "../deny.toml" })), /cargoDenyBans\.path must be repository-relative/);
+});
+
 test("testOnlyFeatureGuard takes an optional repository-relative manifest and unique exclusions", () => {
   const withGuard = (guard: unknown) => ({ ...config, testOnlyFeatureGuard: guard });
   assert.deepEqual(validateConfig(withGuard({})).testOnlyFeatureGuard, {});
