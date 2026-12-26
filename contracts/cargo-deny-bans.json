@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "bans": [
+    {
+      "crate": "dotenvy",
+      "wrappers": ["sea-orm-cli", "sea-orm-migration", "sqlx-macros-core", "sqlx-mysql", "sqlx-postgres"]
+    }
+  ]
+}

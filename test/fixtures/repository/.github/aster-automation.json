@@ -68,5 +68,6 @@
     "paths": ["src/**/*.rs"]
   },
   "testOnlyFeatureGuard": {},
-  "workspaceLintFloor": {}
+  "workspaceLintFloor": {},
+  "cargoDenyBans": {}
 }
