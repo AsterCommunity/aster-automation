@@ -73,6 +73,7 @@ test("the bundled contract lists the test-only features from the release that sh
     { crate: "aster_forge_tasks", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "aster_forge_runtime", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "aster_forge_audit", features: ["test-support"], since: "0.1.0-beta.1" },
+    { crate: "aster_forge_cache", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "tokio", features: ["test-util"], since: "0.2.0" },
   ]);
 });
@@ -304,6 +305,33 @@ test("a dependency of another target platform is checked", async () => {
     { name: "app", manifest: `[target.'cfg(windows)'.dependencies]\n${DB}, features = ["test-support"] }\n` },
   ]);
   assert.match(message, /\napp: .* via app\/default -> app v0\.1\.0 -> aster_forge_db\/test-support$/);
+});
+
+test("aster_forge_cache test-support is a test-only feature from 0.1.0-beta.1 (#67)", async () => {
+  const cache = (version: string): RegistryCrate => ({ name: "aster_forge_cache", version, features: { default: [], "test-support": [] } });
+  const withCache = validateTestOnlyFeatureContract({
+    version: 1,
+    entries: [{ crate: "aster_forge_cache", features: ["test-support"], since: "0.1.0-beta.1" }],
+  });
+  // A registry copy before the release that ships the feature is skipped.
+  const below = await guard(
+    [{ name: "app", manifest: "[dependencies]\naster_forge_cache = { version = \"=0.1.0-alpha.4\", features = [\"test-support\"] }\n" }],
+    { registry: [cache("0.1.0-alpha.4")], guardContract: withCache },
+  );
+  assert.deepEqual(below.checked, []);
+  assert.deepEqual(below.skipped, [{ crate: "aster_forge_cache", features: ["test-support"], reason: "locked 0.1.0-alpha.4, below 0.1.0-beta.1" }]);
+  // From 0.1.0-beta.1, a normal dependency fails and dev-dependencies pass.
+  const message = await guardError(
+    [{ name: "app", manifest: "[dependencies]\naster_forge_cache = { version = \"=0.1.0-beta.1\", features = [\"test-support\"] }\n" }],
+    { registry: [cache("0.1.0-beta.1")], guardContract: withCache },
+  );
+  assert.match(message, /\napp: aster_forge_cache 0\.1\.0-beta\.1 feature "test-support" via app\/default -> app v0\.1\.0 -> aster_forge_cache\/test-support$/);
+  const dev = await guard(
+    [{ name: "app", manifest: "[dev-dependencies]\naster_forge_cache = { version = \"=0.1.0-beta.1\", features = [\"test-support\"] }\n" }],
+    { registry: [cache("0.1.0-beta.1")], guardContract: withCache },
+  );
+  assert.deepEqual(dev.checked, [{ crate: "aster_forge_cache", version: "0.1.0-beta.1", local: false, spec: "aster_forge_cache", features: ["test-support"] }]);
+  assert.deepEqual(dev.skipped, []);
 });
 
 test("a contract crate the workspace does not lock is skipped", async () => {
