@@ -16,6 +16,8 @@ function baseClient<O extends Partial<GitHubApi>>(overrides: O) {
     getPull: async (number) => pull({ number }),
     listPullFiles: async () => [],
     listCheckRuns: async () => [],
+    listWorkflowRunsForSha: async () => [],
+    cancelWorkflowRun: async () => {},
     createCheckRun: async () => {},
     updateCheckRun: async () => {},
     listIssueComments: async () => [],
@@ -200,6 +202,7 @@ test("closed PR cancels its pending gate and readiness check", async () => {
     pull: 12,
     state: "merged",
     sha: "abc123",
+    cancelledRuns: 0,
   });
 });
 
@@ -231,6 +234,42 @@ test("closed PR cancels pending gates from every historical head", async () => {
   await runPrAutomation({ client, event: { action: "closed", pull_request: pull() } });
   assert.deepEqual(updates.map(({ id }) => id), [103, 104, 101, 102]);
   assert.ok(updates.every(({ body }) => body.conclusion === "cancelled"));
+});
+
+test("merged PR cancels the queued and running workflow runs of every head it had", async () => {
+  const cancelled: number[] = [];
+  const client = baseClient({
+    getPull: async () => pull({ merged: true, head: { sha: "current" } }),
+    listIssueTimeline: async () => [
+      { event: "committed", sha: "old-linear" },
+      {
+        event: "head_ref_force_pushed",
+        before_commit: { sha: "old-force-pushed" },
+        after_commit: { sha: "current" },
+      },
+    ],
+    listWorkflowRunsForSha: async (sha) =>
+      ({
+        current: [
+          { id: 31, status: "in_progress", head_sha: sha },
+          { id: 32, status: "completed", head_sha: sha },
+        ],
+        "old-linear": [
+          { id: 33, status: "queued", head_sha: sha },
+          { id: 34, status: "completed", head_sha: sha },
+        ],
+      })[sha] || [],
+    cancelWorkflowRun: async (id) => {
+      if (id === 33) throw new Error("409: the run finished before the cancellation landed");
+      cancelled.push(id);
+    },
+  });
+  const result = await runPrAutomation({ client, event: { action: "closed", pull_request: pull() } });
+  // The queued and in-flight runs of both heads are cancelled; the finished
+  // ones are left alone and a refusal (the run finished in between) is a
+  // no-op, not a failure.
+  assert.deepEqual(cancelled, [31]);
+  assert.equal(result.outcome === "reconciled_closed_pull" && result.cancelledRuns, 2);
 });
 
 test("synchronize cancels the gate for the immediately superseded head", async () => {

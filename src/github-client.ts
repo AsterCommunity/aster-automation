@@ -109,6 +109,8 @@ export interface GitHubApi {
   listWorkflowRunJobs(runId: number): Promise<WorkflowJob[]>;
   /** All runs (each as its latest attempt) for a head sha. */
   listWorkflowRunsForSha(sha: string): Promise<WorkflowRun[]>;
+  /** Requests the cancellation of a run; a completed run cannot be cancelled. */
+  cancelWorkflowRun(runId: number): Promise<void>;
   /** One attempt of a run; `getWorkflowRun` describes the latest attempt. */
   getWorkflowRunAttempt(runId: number, attempt: number): Promise<WorkflowRun>;
   /** Jobs of one attempt; `listWorkflowRunJobs` returns the latest attempt's. */
@@ -336,6 +338,10 @@ export class GitHubClient implements GitHubApi {
 
   listWorkflowRunsForSha(sha: string): Promise<WorkflowRun[]> {
     return this.paginate(this.repoPath(`/actions/runs?head_sha=${encodeURIComponent(sha)}`), decodeWorkflowRun, "workflow_runs");
+  }
+
+  async cancelWorkflowRun(runId: number): Promise<void> {
+    await this.request("POST", this.repoPath(`/actions/runs/${runId}/cancel`));
   }
 
   async getWorkflowRunAttempt(runId: number, attempt: number): Promise<WorkflowRun> {

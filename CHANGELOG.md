@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `pr-automation` cancels the closed pull request's queued and running workflow runs. GitHub never cancels a pull request's in-flight runs when it closes: the merge pushes to the default branch, whose concurrency group the pull request's runs never meet, so every queued and running run kept draining runners for a head that will never be reviewed again - during a merge-heavy stretch each closed pull request left several such runs behind (aster-automation#71, observed alongside #70). The reconciliation now requests the cancellation of every queued or in-progress run of each of the pull request's head SHAs; a run that finished in between refuses the cancellation (409) and that refusal is a no-op. Callers need the `actions: write` permission, and the App the Actions permission at read-and-write. The result carries `cancelledRuns`, the number of runs whose cancellation was requested.
+
 ## [0.1.15] - 2026-12-27
 
 ### Added
