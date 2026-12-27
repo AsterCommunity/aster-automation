@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Test-only feature contract entry for `aster_forge_config` `test-support-notification` from `0.1.0-beta.1`, the first release that has it (AsterCommunity/AsterForge#987): it gates `testing::ScriptedConfigNotifier`, `InMemoryConfigNotifier::published` and `ConfigSyncRuntime::disabled_for` without `store` or `aster_forge_db/test-support`, so a product's config-sync test doubles do not pull the database test feature into the shipping graph.
+
 ## [0.1.15] - 2026-12-27
 
 ### Added

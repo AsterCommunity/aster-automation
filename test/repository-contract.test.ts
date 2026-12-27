@@ -346,7 +346,7 @@ test("the committed fixture repository satisfies the contract", async () => {
         { crate: "aster_forge_middleware", features: ["shared-rate-limit-redis-tests"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_logging", features: ["test-support"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_mail", features: ["test-support"], reason: "not in Cargo.lock" },
-        { crate: "aster_forge_config", features: ["test-support"], reason: "not in Cargo.lock" },
+        { crate: "aster_forge_config", features: ["test-support", "test-support-notification"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_tasks", features: ["test-support"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_runtime", features: ["test-support"], reason: "not in Cargo.lock" },
         { crate: "aster_forge_audit", features: ["test-support"], reason: "not in Cargo.lock" },
