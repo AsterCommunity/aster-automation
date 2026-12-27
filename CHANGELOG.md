@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-27
+
 ### Added
 
 - Test-only feature contract entry for `aster_forge_cache` `test-support`, from `0.1.0-beta.1`, the first release that has it (AsterCommunity/AsterForge#989, PR #1009; #67). The feature exposes `cache_backend_forward!` and its `__private` support for `CacheBackend` test doubles, so a production build without it has no macro; it enables no `aster_forge_db/test-support`.
@@ -168,9 +170,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish the stable per-HEAD diagnostics comment for successful CI, including PRs that never had an earlier failure comment.
 - Create a new authoritative gate when an identity cutover leaves an in-progress gate owned by a different GitHub App.
 
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.14...HEAD
+[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.15...HEAD
+[0.1.15]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.13...v0.1.14
-[Unreleased]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.13...HEAD
 [0.1.13]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/AsterCommunity/aster-automation/compare/v0.1.10...v0.1.11
