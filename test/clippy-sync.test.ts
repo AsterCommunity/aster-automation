@@ -172,6 +172,19 @@ test("an open pull request that is already current only refreshes its descriptio
   });
 });
 
+test("a git-pinned copy syncs every entry and is described as a git dependency", async () => {
+  await withRepo({}, async (workspace) => {
+    await writeFile(join(workspace, "Cargo.lock"), "[[package]]\nname = \"aster_forge_db\"\nversion = \"0.1.0-alpha.1\"\nsource = \"git+https://github.com/AsterCommunity/AsterForge?rev=abc#abc\"\n\n[[package]]\nname = \"sea-orm\"\nversion = \"9.9.9\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n");
+    const client = fakeClient();
+    assert.deepEqual(await run(client, workspace), { outcome: "opened_clippy_sync_pull", pull: 7 });
+    const pull = client.calls.find(([name]) => name === "createPull");
+    assert.equal(createPullBody(pull).title, "chore(lints): sync AsterForge clippy contract");
+    const body = defined(createPullBody(pull).body);
+    assert.match(body, /for the `aster_forge_db` git dependency/);
+    assert.match(body, /`sea_orm::TransactionTrait::begin`/);
+  });
+});
+
 test("entries whose root crate is absent are omitted and reported in the pull request body (#50)", async () => {
   const withClock = validateClippyContract({
     version: 1,

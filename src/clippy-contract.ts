@@ -171,20 +171,23 @@ export function compareVersions(left: string, right: string): number {
 /** One copy of a crate resolved in Cargo.lock. */
 export interface LockedPackage {
   version: string;
-  /** True for a member of the repository's own workspace (no `source`). */
+  /** True for a workspace member or path dependency (no `source`). */
   local: boolean;
   /** True for a copy resolved from a registry (`registry+` or `sparse+` source), not git or a path. */
   registry: boolean;
-  /** The `source` value, such as `registry+https://...`; undefined for a workspace member. */
+  /** True for a copy resolved from a git dependency (`git+` source). */
+  git: boolean;
+  /** The `source` value, such as `registry+https://...`; undefined for a workspace member or path dependency. */
   source: string | undefined;
 }
 
 /**
  * The packages a Cargo.lock resolves, by name; a name has one copy per
- * version and source. A package without `source` is a member of the
- * repository's own workspace (AsterForge itself) or a path dependency: its
- * replacements are in the tree, while its locked version may lag until the
- * release sync, so it is reported as `local` instead of by version.
+ * version and source. Only a registry copy is a published release. A copy
+ * without `source` (a workspace member, as in AsterForge, or a path
+ * dependency) and a git copy are source checkouts: their replacements are in
+ * the tree, while their manifest version may lag until the release sync, so
+ * they are not gated by a release version.
  *
  * @param text - Cargo.lock text.
  * @param label - How errors name the file; defaults to `Cargo.lock`.
@@ -203,7 +206,13 @@ export function readLockfile(text: string, label = "Cargo.lock"): Map<string, Lo
       throw new Error(`${label} [[package]] ${index + 1} needs a string name and version, and a string source if any`);
     }
     const copies = packages.get(name) ?? [];
-    copies.push({ version, local: source === undefined, registry: /^(?:registry|sparse)\+/.test(source ?? ""), source });
+    copies.push({
+      version,
+      local: source === undefined,
+      registry: /^(?:registry|sparse)\+/.test(source ?? ""),
+      git: source?.startsWith("git+") ?? false,
+      source,
+    });
     packages.set(name, copies);
   }
   return packages;
@@ -223,14 +232,15 @@ export function packageSpec(name: string, copy: LockedPackage, all: readonly Loc
 }
 
 /**
- * The versions of the copies that are not local, in ascending order.
+ * The versions of the registry copies, in ascending order.
  * Several can coexist; the
  * contract follows the oldest, because only entry points replaceable in every
- * linked copy can be disallowed.
+ * linked registry copy can be disallowed. A workspace, path or git copy is a
+ * source checkout rather than a release and is left out.
  */
 export function lockedVersions(copies: readonly LockedPackage[]): string[] {
   return copies
-    .filter((entry) => !entry.local)
+    .filter((entry) => entry.registry)
     .map((entry) => entry.version)
     .sort(compareVersions);
 }
@@ -242,10 +252,17 @@ export interface ClippyGate {
   lockedVersions: string[];
   /**
    * The version its entries follow: the oldest registry version, `local` for
-   * the crate's own workspace (every entry applies), or undefined when the
-   * crate is not in Cargo.lock (no entry applies).
+   * a workspace member or path dependency, `git` for a git dependency (both
+   * are source checkouts whose manifest version may lag the release that adds
+   * an entry, so every entry applies), or undefined when the crate is not in
+   * Cargo.lock (no entry applies).
    */
   version: string | undefined;
+}
+
+/** True for a gate whose copy is a source checkout rather than a release; every entry applies. */
+export function sourceGate(gate: Pick<ClippyGate, "version">): boolean {
+  return gate.version === "local" || gate.version === "git";
 }
 
 /**
@@ -260,13 +277,15 @@ export function contractGates(contract: ClippyContract, packages: ReadonlyMap<st
   return crates.map((crate) => {
     const copies = packages.get(crate) ?? [];
     const versions = lockedVersions(copies);
-    return { crate, lockedVersions: versions, version: copies.some((entry) => entry.local) ? "local" : versions[0] };
+    const source = copies.some((entry) => entry.local) ? "local" : copies.some((entry) => entry.git) ? "git" : versions[0];
+    return { crate, lockedVersions: versions, version: source };
   });
 }
 
 /**
  * The entries a repository must carry: each entry whose gate crate is a
- * workspace member, or is locked at or above the entry's `since`.
+ * workspace, path or git copy, or whose oldest registry copy is locked at or
+ * above the entry's `since`.
  *
  * @param contract - The contract.
  * @param gates - How the repository locks the gate crates, from {@link contractGates}.
@@ -274,7 +293,7 @@ export function contractGates(contract: ClippyContract, packages: ReadonlyMap<st
 export function requiredEntries(contract: ClippyContract, gates: readonly ClippyGate[]): ClippyContractEntry[] {
   return contract.entries.filter((entry) => {
     const version = gates.find((gate) => gate.crate === entry.crate)?.version;
-    return version === "local" || (version !== undefined && compareVersions(entry.since, version) <= 0);
+    return sourceGate({ version }) || (version !== undefined && compareVersions(entry.since, version) <= 0);
   });
 }
 
@@ -325,8 +344,8 @@ export function resolveEntries(
 
 /**
  * Describes the gates for messages: `aster_forge_db 0.1.0-alpha.6`,
- * `aster_forge_db workspace member` or `no aster_forge_db in Cargo.lock`,
- * joined by commas.
+ * `aster_forge_db workspace member`, `aster_forge_db git dependency` or
+ * `no aster_forge_db in Cargo.lock`, joined by commas.
  *
  * @param code - Formats crate and file names as Markdown code.
  */
@@ -335,6 +354,7 @@ export function describeGates(gates: readonly ClippyGate[], code = false): strin
   return gates.map((gate) => {
     if (gate.version === undefined) return `no ${name(gate.crate)} in ${name("Cargo.lock")}`;
     if (gate.version === "local") return `the ${name(gate.crate)} workspace member`;
+    if (gate.version === "git") return `the ${name(gate.crate)} git dependency`;
     return `${name(gate.crate)} ${gate.version}`;
   }).join(", ");
 }

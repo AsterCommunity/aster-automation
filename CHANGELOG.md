@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A gate crate locked from a git dependency is a source checkout, not a release: the clippy contract, the clock reading guard and the test-only feature guard now apply every entry to it, as they already did to a workspace or path copy, while registry copies keep following `since`. A product pinned to AsterForge HEAD keeps its Forge crate versions at the last release (`0.1.0-alpha.6`) until the next release is cut, so gating by that version withheld the `0.1.0-beta.1` entries during an AsterDrive Forge HEAD migration: raw DDL and `execute_unprepared` went unlinted, and `#[expect(clippy::disallowed_methods)]` copied from Forge's convention was unfulfilled until the expectations were removed. `forge-adoption-issues` still considers only registry copies, since a git copy already carries the new source.
+
 ## [0.1.14] - 2026-12-27
 
 ### Added

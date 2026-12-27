@@ -81,6 +81,91 @@ test("the contract follows the oldest locked copy of the crate", () => {
   assert.equal(required("0.1.0").length, 2);
 });
 
+const GIT_REV = "6d70c5879468f1264ead05f5c4d2f2a7538ad4f8";
+
+function gitLock(...versions: string[]): string {
+  return `version = 4\n\n${versions.map((version) => `[[package]]\nname = "aster_forge_db"\nversion = "${version}"\nsource = "git+https://github.com/AsterCommunity/AsterForge?rev=${GIT_REV}#${GIT_REV}"\n`).join("\n")}\n[[package]]\nname = "sea-orm"\nversion = "9.9.9"\n`;
+}
+
+test("a git-pinned gate crate is a source checkout and carries every entry", async () => {
+  // Its manifest version can lag the release that added the replacement, as
+  // AsterForge's crate versions stay at the last release until the next one
+  // is cut: a git pin at Forge HEAD carries all entries regardless of version.
+  const lockfile = gitLock("0.1.0-alpha.1");
+  assert.deepEqual(lockedVersions(readLockfile(lockfile).get("aster_forge_db") ?? []), []);
+  const gates = contractGates(contract, readLockfile(lockfile));
+  assert.deepEqual(gates.map((gate) => [gate.crate, gate.version, gate.lockedVersions]), [["aster_forge_db", "git", []]]);
+  assert.deepEqual(requiredEntries(contract, gates).map((entry) => entry.path), contract.entries.map((entry) => entry.path));
+  await withWorkspace({}, async (root) => {
+    await writeFile(join(root, "Cargo.lock"), gitLock("0.1.0-alpha.6"));
+    const plan = await planClippyContract({ workspace: root, contract });
+    assert.deepEqual(plan.entries.map((entry) => entry.path), contract.entries.map((entry) => entry.path));
+    assert.equal(plan.required, 2);
+    await assert.rejects(validateClippyContractFile({ workspace: root, contract }), /out of sync \(the aster_forge_db git dependency, 2 required entries\)/);
+    assert.match(await sync(root), /sea_orm::DbErr::sql_err/);
+  });
+});
+
+test("a git-pinned AsterForge HEAD receives the 0.1.0-beta.1 contract entries (AsterDrive migration)", async () => {
+  const shipped = await loadClippyContract();
+  const git = (name: string, version: string) =>
+    `[[package]]\nname = "${name}"\nversion = "${version}"\nsource = "git+https://github.com/AsterCommunity/AsterForge?rev=${GIT_REV}#${GIT_REV}"\n`;
+  const registry = (name: string, version: string) =>
+    `[[package]]\nname = "${name}"\nversion = "${version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
+  const extra = [registry("sea-orm", "2.0.0"), registry("sea-orm-migration", "2.0.0"), registry("chrono", "0.4.46")].join("\n");
+  const gitHead = [
+    git("aster_forge_db", "0.1.0-alpha.6"),
+    git("aster_forge_db_migration", "0.1.0-alpha.3"),
+    git("aster_forge_utils", "0.1.0-alpha.5"),
+    extra,
+  ].join("\n");
+  const gitGates = contractGates(shipped, readLockfile(gitHead));
+  assert.deepEqual(gitGates.map((gate) => [gate.crate, gate.version]), [
+    ["aster_forge_db", "git"],
+    ["aster_forge_db_migration", "git"],
+    ["aster_forge_utils", "git"],
+  ]);
+  const gitRequired = requiredEntries(shipped, gitGates);
+  assert.equal(gitRequired.length, shipped.entries.length);
+  for (const path of [
+    "sea_orm::TransactionTrait::begin",
+    "sea_orm::ConnectionTrait::execute_unprepared",
+    "sea_orm_migration::MigratorTrait::up",
+    "aster_forge_utils::time::TimeSource::now",
+    "chrono::Utc::now",
+  ]) {
+    assert.ok(gitRequired.some((entry) => entry.path === path), path);
+  }
+  // A registry copy at the same versions still follows the release: the
+  // 0.1.0-beta.1 entries stay out; only the 0.1.0-alpha.6 entries apply.
+  const registryCopies = [
+    registry("aster_forge_db", "0.1.0-alpha.6"),
+    registry("aster_forge_db_migration", "0.1.0-alpha.3"),
+    registry("aster_forge_utils", "0.1.0-alpha.5"),
+    extra,
+  ].join("\n");
+  const registryGates = contractGates(shipped, readLockfile(registryCopies));
+  assert.deepEqual(registryGates.map((gate) => [gate.crate, gate.version]), [
+    ["aster_forge_db", "0.1.0-alpha.6"],
+    ["aster_forge_db_migration", "0.1.0-alpha.3"],
+    ["aster_forge_utils", "0.1.0-alpha.5"],
+  ]);
+  const registryRequired = requiredEntries(shipped, registryGates).map((entry) => entry.path);
+  assert.ok(registryRequired.includes("sea_orm::TransactionTrait::begin"));
+  assert.ok(!registryRequired.includes("sea_orm::ConnectionTrait::execute_unprepared"));
+  assert.ok(!registryRequired.includes("sea_orm_migration::MigratorTrait::up"));
+  assert.ok(!registryRequired.includes("chrono::Utc::now"));
+  // The git lockfile plans the full block and validates once synced.
+  await withWorkspace({}, async (root) => {
+    await writeFile(join(root, "Cargo.lock"), gitHead);
+    const plan = await planClippyContract({ workspace: root, contract: shipped });
+    assert.equal(plan.entries.length, shipped.entries.length);
+    assert.deepEqual(plan.dropped, []);
+    await writeFile(join(root, "clippy.toml"), defined(plan.content));
+    assert.equal((await validateClippyContractFile({ workspace: root, contract: shipped })).required, shipped.entries.length);
+  });
+});
+
 // A contract whose last two entries are gated on another crate, as the
 // MigratorTrait entries are gated on aster_forge_db_migration.
 const mixed = validateClippyContract({

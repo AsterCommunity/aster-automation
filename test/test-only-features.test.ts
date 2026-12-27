@@ -90,7 +90,7 @@ test("contract validation rejects malformed entries", () => {
   validateTestOnlyFeatureContract({ version: 1, entries: [entry, { ...entry, features: ["fault-injection"], since: "0.2.0" }] });
 });
 
-test("the contract applies to workspace copies always and to registry copies from since", () => {
+test("the contract applies to source copies always and to registry copies from since", () => {
   const lock = (version: string, source = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n") =>
     `version = 4\n\n[[package]]\nname = "aster_forge_db"\nversion = "${version}"\n${source}`;
   assert.deepEqual(applicableCopies(contract, lock("0.1.0-alpha.5")), {
@@ -102,11 +102,22 @@ test("the contract applies to workspace copies always and to registry copies fro
   ]);
   // Copies of one version from two sources are told apart by their source.
   const registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
-  const git = "source = \"git+https://github.com/AsterCommunity/AsterForge#abc\"\n";
-  assert.deepEqual(applicableCopies(contract, `${lock("0.1.0-alpha.7", registry)}\n${lock("0.1.0-alpha.7", git).replace("version = 4\n\n", "")}\n${lock("0.1.0-alpha.6").replace("version = 4\n\n", "")}`).checked.map((copy) => copy.spec), [
+  const gitSource = "source = \"git+https://github.com/AsterCommunity/AsterForge#abc\"\n";
+  assert.deepEqual(applicableCopies(contract, `${lock("0.1.0-alpha.7", registry)}\n${lock("0.1.0-alpha.7", gitSource).replace("version = 4\n\n", "")}\n${lock("0.1.0-alpha.6").replace("version = 4\n\n", "")}`).checked.map((copy) => copy.spec), [
     "registry+https://github.com/rust-lang/crates.io-index#aster_forge_db@0.1.0-alpha.7",
     "git+https://github.com/AsterCommunity/AsterForge#abc#aster_forge_db@0.1.0-alpha.7",
     "aster_forge_db@0.1.0-alpha.6",
+  ]);
+  // A git dependency is a source checkout: its manifest version may lag the
+  // release that adds the feature, so it applies even below `since`.
+  assert.deepEqual(applicableCopies(contract, lock("0.1.0-alpha.5", gitSource)), {
+    checked: [{ crate: "aster_forge_db", version: "0.1.0-alpha.5", local: false, spec: "aster_forge_db", features: ["test-support", "database-container-tests"] }],
+    skipped: [],
+  });
+  // Next to a registry copy of the same version, only the git source applies
+  // and its spec names that source.
+  assert.deepEqual(applicableCopies(contract, `${lock("0.1.0-alpha.5", registry)}\n${lock("0.1.0-alpha.5", gitSource).replace("version = 4\n\n", "")}`).checked.map((copy) => copy.spec), [
+    "git+https://github.com/AsterCommunity/AsterForge#abc#aster_forge_db@0.1.0-alpha.5",
   ]);
   // A path dependency outside the workspace, such as a project patched to an
   // AsterForge checkout, is the crate's current source as well.

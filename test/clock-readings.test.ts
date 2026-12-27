@@ -423,4 +423,8 @@ test("the gate opens at aster_forge_db 0.1.0-beta.1 or in Forge's own workspace"
   // Two copies: the oldest decides, as for the clippy contract.
   assert.deepEqual(gate(lock(registry("aster_forge_db", "0.1.0-beta.2"), registry("aster_forge_db", "0.1.0-alpha.6"))).version, "0.1.0-alpha.6");
   assert.deepEqual(gate(lock("[[package]]\nname = \"aster_forge_db\"\nversion = \"0.1.0-alpha.1\"\n")), { crate: "aster_forge_db", since: "0.1.0-beta.1", version: "local", applies: true });
+  // A git dependency is a source checkout too: its manifest version may lag
+  // the release that ships Clock, so the gate is open regardless of version.
+  const git = "[[package]]\nname = \"aster_forge_db\"\nversion = \"0.1.0-alpha.6\"\nsource = \"git+https://github.com/AsterCommunity/AsterForge?rev=abc#abc\"\n";
+  assert.deepEqual(gate(lock(git)), { crate: "aster_forge_db", since: "0.1.0-beta.1", version: "git", applies: true });
 });

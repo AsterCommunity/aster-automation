@@ -132,7 +132,7 @@ export interface ClockReadingReport {
 export interface ClockReadingGate {
   crate: string;
   since: string;
-  /** The oldest registry version, `local` for the crate's own workspace, or null when it is not locked. */
+  /** The oldest registry version, `local` for a workspace or path copy, `git` for a git copy, or null when it is not locked. */
   version: string | null;
   applies: boolean;
 }
@@ -151,10 +151,11 @@ export interface ClockReadingValidation {
 // Gate
 
 /**
- * Whether the rules apply to a repository: a copy of the gate crate has no
- * source (AsterForge's own workspace, a path dependency or a `[patch]` to a
- * local checkout), or its oldest registry copy in Cargo.lock is at
- * or above {@link CLOCK_READING_GATE}'s `since`, as for the clippy contract.
+ * Whether the rules apply to a repository: a copy of the gate crate is a
+ * source checkout that is not from a registry (AsterForge's own workspace, a
+ * path dependency, a `[patch]` to a local checkout or a git dependency), or
+ * its oldest registry copy in Cargo.lock is at or above
+ * {@link CLOCK_READING_GATE}'s `since`, as for the clippy contract.
  *
  * @param packages - The packages of the repository's Cargo.lock, from
  *   {@link readLockfile}; empty without a Cargo.lock.
@@ -162,7 +163,9 @@ export interface ClockReadingValidation {
 export function clockReadingGate(packages: ReadonlyMap<string, readonly LockedPackage[]>): ClockReadingGate {
   const { crate, since } = CLOCK_READING_GATE;
   const copies = packages.get(crate) ?? [];
-  if (copies.some((copy) => copy.local)) return { crate, since, version: "local", applies: true };
+  const local = copies.some((copy) => copy.local);
+  const git = copies.some((copy) => copy.git);
+  if (local || git) return { crate, since, version: local ? "local" : "git", applies: true };
   const version = lockedVersions(copies)[0];
   return { crate, since, version: version ?? null, applies: version !== undefined && compareVersions(since, version) <= 0 };
 }
