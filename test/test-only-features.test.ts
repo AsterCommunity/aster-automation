@@ -73,6 +73,7 @@ test("the bundled contract lists the test-only features from the release that sh
     { crate: "aster_forge_tasks", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "aster_forge_runtime", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "aster_forge_audit", features: ["test-support"], since: "0.1.0-beta.1" },
+    { crate: "aster_forge_cache", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "tokio", features: ["test-util"], since: "0.2.0" },
   ]);
 });
@@ -90,7 +91,7 @@ test("contract validation rejects malformed entries", () => {
   validateTestOnlyFeatureContract({ version: 1, entries: [entry, { ...entry, features: ["fault-injection"], since: "0.2.0" }] });
 });
 
-test("the contract applies to workspace copies always and to registry copies from since", () => {
+test("the contract applies to source copies always and to registry copies from since", () => {
   const lock = (version: string, source = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n") =>
     `version = 4\n\n[[package]]\nname = "aster_forge_db"\nversion = "${version}"\n${source}`;
   assert.deepEqual(applicableCopies(contract, lock("0.1.0-alpha.5")), {
@@ -102,11 +103,22 @@ test("the contract applies to workspace copies always and to registry copies fro
   ]);
   // Copies of one version from two sources are told apart by their source.
   const registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
-  const git = "source = \"git+https://github.com/AsterCommunity/AsterForge#abc\"\n";
-  assert.deepEqual(applicableCopies(contract, `${lock("0.1.0-alpha.7", registry)}\n${lock("0.1.0-alpha.7", git).replace("version = 4\n\n", "")}\n${lock("0.1.0-alpha.6").replace("version = 4\n\n", "")}`).checked.map((copy) => copy.spec), [
+  const gitSource = "source = \"git+https://github.com/AsterCommunity/AsterForge#abc\"\n";
+  assert.deepEqual(applicableCopies(contract, `${lock("0.1.0-alpha.7", registry)}\n${lock("0.1.0-alpha.7", gitSource).replace("version = 4\n\n", "")}\n${lock("0.1.0-alpha.6").replace("version = 4\n\n", "")}`).checked.map((copy) => copy.spec), [
     "registry+https://github.com/rust-lang/crates.io-index#aster_forge_db@0.1.0-alpha.7",
     "git+https://github.com/AsterCommunity/AsterForge#abc#aster_forge_db@0.1.0-alpha.7",
     "aster_forge_db@0.1.0-alpha.6",
+  ]);
+  // A git dependency is a source checkout: its manifest version may lag the
+  // release that adds the feature, so it applies even below `since`.
+  assert.deepEqual(applicableCopies(contract, lock("0.1.0-alpha.5", gitSource)), {
+    checked: [{ crate: "aster_forge_db", version: "0.1.0-alpha.5", local: false, spec: "aster_forge_db", features: ["test-support", "database-container-tests"] }],
+    skipped: [],
+  });
+  // Next to a registry copy of the same version, only the git source applies
+  // and its spec names that source.
+  assert.deepEqual(applicableCopies(contract, `${lock("0.1.0-alpha.5", registry)}\n${lock("0.1.0-alpha.5", gitSource).replace("version = 4\n\n", "")}`).checked.map((copy) => copy.spec), [
+    "git+https://github.com/AsterCommunity/AsterForge#abc#aster_forge_db@0.1.0-alpha.5",
   ]);
   // A path dependency outside the workspace, such as a project patched to an
   // AsterForge checkout, is the crate's current source as well.
@@ -293,6 +305,33 @@ test("a dependency of another target platform is checked", async () => {
     { name: "app", manifest: `[target.'cfg(windows)'.dependencies]\n${DB}, features = ["test-support"] }\n` },
   ]);
   assert.match(message, /\napp: .* via app\/default -> app v0\.1\.0 -> aster_forge_db\/test-support$/);
+});
+
+test("aster_forge_cache test-support is a test-only feature from 0.1.0-beta.1 (#67)", async () => {
+  const cache = (version: string): RegistryCrate => ({ name: "aster_forge_cache", version, features: { default: [], "test-support": [] } });
+  const withCache = validateTestOnlyFeatureContract({
+    version: 1,
+    entries: [{ crate: "aster_forge_cache", features: ["test-support"], since: "0.1.0-beta.1" }],
+  });
+  // A registry copy before the release that ships the feature is skipped.
+  const below = await guard(
+    [{ name: "app", manifest: "[dependencies]\naster_forge_cache = { version = \"=0.1.0-alpha.4\", features = [\"test-support\"] }\n" }],
+    { registry: [cache("0.1.0-alpha.4")], guardContract: withCache },
+  );
+  assert.deepEqual(below.checked, []);
+  assert.deepEqual(below.skipped, [{ crate: "aster_forge_cache", features: ["test-support"], reason: "locked 0.1.0-alpha.4, below 0.1.0-beta.1" }]);
+  // From 0.1.0-beta.1, a normal dependency fails and dev-dependencies pass.
+  const message = await guardError(
+    [{ name: "app", manifest: "[dependencies]\naster_forge_cache = { version = \"=0.1.0-beta.1\", features = [\"test-support\"] }\n" }],
+    { registry: [cache("0.1.0-beta.1")], guardContract: withCache },
+  );
+  assert.match(message, /\napp: aster_forge_cache 0\.1\.0-beta\.1 feature "test-support" via app\/default -> app v0\.1\.0 -> aster_forge_cache\/test-support$/);
+  const dev = await guard(
+    [{ name: "app", manifest: "[dev-dependencies]\naster_forge_cache = { version = \"=0.1.0-beta.1\", features = [\"test-support\"] }\n" }],
+    { registry: [cache("0.1.0-beta.1")], guardContract: withCache },
+  );
+  assert.deepEqual(dev.checked, [{ crate: "aster_forge_cache", version: "0.1.0-beta.1", local: false, spec: "aster_forge_cache", features: ["test-support"] }]);
+  assert.deepEqual(dev.skipped, []);
 });
 
 test("a contract crate the workspace does not lock is skipped", async () => {

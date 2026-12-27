@@ -312,10 +312,11 @@ export interface CheckedCopy {
   /** Locked version. */
   version: string;
   /**
-   * True for a path copy (no `source` in Cargo.lock): a workspace member, as
+   * True for a copy without a `source` in Cargo.lock: a workspace member, as
    * in AsterForge itself, or a path dependency, as in a project patched to an
-   * AsterForge checkout. Both are the crate's current source, whose version
-   * may lag behind the release that adds an entry.
+   * AsterForge checkout. A git dependency is also a source copy and always
+   * applies, with `local` false. Source copies carry every entry because their
+   * manifest version may lag behind the release that adds one.
    */
   local: boolean;
   /** The package ID spec that selects exactly this copy. */
@@ -331,9 +332,10 @@ export interface SkippedEntry {
 }
 
 /**
- * The locked copies the contract applies to and the entries it skips. A path
- * copy (a workspace member or path dependency, see {@link CheckedCopy.local})
- * always applies; a registry or git copy applies from the entry's `since`.
+ * The locked copies the contract applies to and the entries it skips. A
+ * source copy that is not from a registry (a workspace member, path
+ * dependency or git dependency) always applies; a registry copy applies from
+ * the entry's `since`.
  */
 export function applicableCopies(contract: TestOnlyFeatureContract, lock: string): { checked: CheckedCopy[]; skipped: SkippedEntry[] } {
   const checked = new Map<string, CheckedCopy>();
@@ -345,7 +347,7 @@ export function applicableCopies(contract: TestOnlyFeatureContract, lock: string
       skipped.push({ crate: entry.crate, features: entry.features, reason: "not in Cargo.lock" });
       continue;
     }
-    const applies = copies.filter((copy) => copy.local || compareVersions(entry.since, copy.version) <= 0);
+    const applies = copies.filter((copy) => !copy.registry || compareVersions(entry.since, copy.version) <= 0);
     if (applies.length === 0) {
       const versions = copies.map((copy) => copy.version).join(", ");
       skipped.push({ crate: entry.crate, features: entry.features, reason: `locked ${versions}, below ${entry.since}` });
