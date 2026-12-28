@@ -69,7 +69,7 @@ test("the bundled contract lists the test-only features from the release that sh
     { crate: "aster_forge_middleware", features: ["shared-rate-limit-redis-tests"], since: "0.1.0-alpha.7" },
     { crate: "aster_forge_logging", features: ["test-support"], since: "0.1.0-alpha.4" },
     { crate: "aster_forge_mail", features: ["test-support"], since: "0.1.0-beta.1" },
-    { crate: "aster_forge_config", features: ["test-support"], since: "0.1.0-beta.1" },
+    { crate: "aster_forge_config", features: ["test-support", "test-support-notification"], since: "0.1.0-beta.1" },
     { crate: "aster_forge_tasks", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "aster_forge_runtime", features: ["test-support"], since: "0.1.0-beta.1" },
     { crate: "aster_forge_audit", features: ["test-support"], since: "0.1.0-beta.1" },

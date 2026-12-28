@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `pr-automation` cancels the closed pull request's queued and running workflow runs. GitHub never cancels a pull request's in-flight runs when it closes: the merge pushes to the default branch, whose concurrency group the pull request's runs never meet, so every queued and running run kept draining runners for a head that will never be reviewed again - during a merge-heavy stretch each closed pull request left several such runs behind (aster-automation#71, observed alongside #70). The reconciliation now requests the cancellation of every queued or in-progress run of each of the pull request's head SHAs; a run that finished in between refuses the cancellation (409) and that refusal is a no-op. Callers need the `actions: write` permission, and the App the Actions permission at read-and-write. The result carries `cancelledRuns`, the number of runs whose cancellation was requested.
 
+- Test-only feature contract entry for `aster_forge_config` `test-support-notification` from `0.1.0-beta.1`, the first release that has it (AsterCommunity/AsterForge#987): it gates `testing::ScriptedConfigNotifier`, `InMemoryConfigNotifier::published` and `ConfigSyncRuntime::disabled_for` without `store` or `aster_forge_db/test-support`, so a product's config-sync test doubles do not pull the database test feature into the shipping graph.
+
 ## [0.1.15] - 2026-12-27
 
 ### Added
