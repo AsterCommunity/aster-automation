@@ -26,6 +26,8 @@ export interface ClosedPullResult {
   pull: number;
   state: "merged" | "closed";
   sha: string | null;
+  /** Workflow runs of the pull request's heads whose cancellation was requested. */
+  cancelledRuns: number;
 }
 
 /** Result of one `pr-automation` run: the closed-pull result, or readiness for an open pull request. */
@@ -190,10 +192,26 @@ async function synchronizeOpenPull(client: GitHubApi, pull: PullRequest, config:
 async function synchronizeClosedPull(client: GitHubApi, pull: PullRequest, config: AutomationConfig): Promise<ClosedPullResult> {
   const state = pull.merged ? "merged" : "closed";
   const timeline = await client.listIssueTimeline(pull.number);
-  await cancelPendingPullChecks(client, pullHistoryShas(pull, timeline), config, {
+  const shas = pullHistoryShas(pull, timeline);
+  await cancelPendingPullChecks(client, shas, config, {
     title: `Pull request ${state} before CI completed`,
     summary: `The pull request was ${state} before all required CI workflows reached a terminal state.`,
   });
+  // GitHub keeps neither a queued nor a running workflow run of a closed pull
+  // request alive on purpose - it keeps it alive on accident: no event ever
+  // enters the pull request's concurrency group again (a merge pushes to the
+  // default branch, whose group the pull request's runs never meet), so
+  // every run still in flight keeps draining runners for a head that will
+  // never be reviewed again. Cancel the ones still in flight; a run that
+  // finished in between refuses the cancellation (409) and stays finished.
+  let cancelledRuns = 0;
+  for (const sha of new Set(shas)) {
+    for (const run of await client.listWorkflowRunsForSha(sha)) {
+      if (run.status !== "queued" && run.status !== "in_progress") continue;
+      await client.cancelWorkflowRun(run.id).catch(() => {});
+      cancelledRuns += 1;
+    }
+  }
   const snapshot = pull.labels.map((label) => label.name);
   const labels = snapshot.filter((label) => ![config.gate.runningLabel, config.gate.passedLabel].includes(label));
   if (pull.merged) {
@@ -218,6 +236,7 @@ async function synchronizeClosedPull(client: GitHubApi, pull: PullRequest, confi
     pull: pull.number,
     state,
     sha: pull.head?.sha || null,
+    cancelledRuns,
   };
 }
 

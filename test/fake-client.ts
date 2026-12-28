@@ -41,6 +41,7 @@ function defaults(): FakeBase {
     getWorkflowRun: missing("getWorkflowRun"),
     listWorkflowRunJobs: missing("listWorkflowRunJobs"),
     listWorkflowRunsForSha: missing("listWorkflowRunsForSha"),
+    cancelWorkflowRun: missing("cancelWorkflowRun"),
     getWorkflowRunAttempt: missing("getWorkflowRunAttempt"),
     listWorkflowRunAttemptJobs: missing("listWorkflowRunAttemptJobs"),
     listPullsForCommit: missing("listPullsForCommit"),
